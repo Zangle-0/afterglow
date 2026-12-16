@@ -1,0 +1,175 @@
+# Copyright 2026 Zangle
+# SPDX-License-Identifier: Apache-2.0
+"""Resumable chunked upload sessions: chunk files, expiry and cleanup.
+
+Chunks live under DATA_DIR/events/<event_id>/partial/<session_id>/ as
+<index>.part. The presence of those files is the source of truth for
+the received-chunk list, so a resumed session survives a server
+restart without any extra bookkeeping.
+"""
+
+from __future__ import annotations
+
+import math
+import secrets
+import shutil
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .db import (
+    SESSION_ABORTED,
+    SESSION_COMPLETE,
+    SESSION_OPEN,
+    Database,
+)
+
+CHUNK_SIZE = 4 * 1024 * 1024  # 4194304, fixed by the API contract
+SESSION_TTL_HOURS = 24
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso_utc(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso_utc(value: str) -> datetime | None:
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def new_session_id() -> str:
+    """128 bits of entropy; session ids must not be enumerable."""
+    return secrets.token_urlsafe(16)
+
+
+def chunk_count(total_size: int) -> int:
+    if total_size <= 0:
+        return 0
+    return math.ceil(total_size / CHUNK_SIZE)
+
+
+def partial_dir(data_dir: Path, event_id: str, session_id: str) -> Path:
+    return data_dir / "events" / event_id / "partial" / session_id
+
+
+def chunk_path(data_dir: Path, event_id: str, session_id: str, index: int) -> Path:
+    return partial_dir(data_dir, event_id, session_id) / f"{index}.part"
+
+
+def received_chunks(data_dir: Path, event_id: str, session_id: str) -> list[int]:
+    directory = partial_dir(data_dir, event_id, session_id)
+    if not directory.is_dir():
+        return []
+    chunks = []
+    for path in directory.iterdir():
+        if path.is_file() and path.name.endswith(".part"):
+            stem = path.name[:-5]
+            if stem.isdigit():
+                chunks.append(int(stem))
+    return sorted(chunks)
+
+
+def received_bytes(data_dir: Path, event_id: str, session_id: str) -> int:
+    total = 0
+    for index in received_chunks(data_dir, event_id, session_id):
+        path = chunk_path(data_dir, event_id, session_id, index)
+        try:
+            total += path.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def write_chunk(
+    data_dir: Path, event_id: str, session_id: str, index: int, payload: bytes
+) -> list[int]:
+    path = chunk_path(data_dir, event_id, session_id, index)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        tmp.write_bytes(payload)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return received_chunks(data_dir, event_id, session_id)
+
+
+def cleanup_partial(data_dir: Path, event_id: str, session_id: str) -> None:
+    directory = partial_dir(data_dir, event_id, session_id)
+    shutil.rmtree(directory, ignore_errors=True)
+    parent = directory.parent
+    try:
+        if parent.is_dir() and not any(parent.iterdir()):
+            parent.rmdir()
+    except OSError:
+        pass
+
+
+def session_expired(session: dict, now: datetime | None = None) -> bool:
+    expires = parse_iso_utc(session.get("expires_at", ""))
+    if expires is None:
+        return False
+    return (now or utc_now()) >= expires
+
+
+def expire_session(db: Database, data_dir: Path, session: dict) -> None:
+    db.set_session_state(session["id"], SESSION_ABORTED)
+    cleanup_partial(data_dir, session["event_id"], session["id"])
+
+
+def abort_event_sessions(db: Database, data_dir: Path, event_id: str) -> int:
+    """Host closed uploads: abort every unfinished session for the event."""
+    aborted = 0
+    for session in db.list_sessions(event_id=event_id, state=SESSION_OPEN):
+        db.set_session_state(session["id"], SESSION_ABORTED)
+        cleanup_partial(data_dir, event_id, session["id"])
+        aborted += 1
+    return aborted
+
+
+def sweep_expired_sessions(
+    db: Database, data_dir: Path, now: datetime | None = None
+) -> dict:
+    """Abort expired open sessions and remove orphan partial dirs."""
+    current = now or utc_now()
+    aborted_ids: list[str] = []
+    for session in db.list_sessions(state=SESSION_OPEN):
+        if session_expired(session, current):
+            db.set_session_state(session["id"], SESSION_ABORTED)
+            cleanup_partial(data_dir, session["event_id"], session["id"])
+            aborted_ids.append(session["id"])
+
+    # Remove partial directories that no longer belong to an open session
+    # (for example leftovers after a crash between assemble and cleanup).
+    open_ids = {s["id"] for s in db.list_sessions(state=SESSION_OPEN)}
+    events_root = data_dir / "events"
+    if events_root.is_dir():
+        for event_dir in events_root.iterdir():
+            partial_root = event_dir / "partial"
+            if not partial_root.is_dir():
+                continue
+            for session_dir in list(partial_root.iterdir()):
+                if session_dir.is_dir() and session_dir.name not in open_ids:
+                    shutil.rmtree(session_dir, ignore_errors=True)
+            try:
+                if not any(partial_root.iterdir()):
+                    partial_root.rmdir()
+            except OSError:
+                pass
+    return {"aborted": len(aborted_ids), "session_ids": aborted_ids}
+
+
+def new_expiry(now: datetime | None = None) -> str:
+    current = now or utc_now()
+    return iso_utc(current + timedelta(hours=SESSION_TTL_HOURS))
+
+
+def mark_complete(db: Database, session_id: str) -> None:
+    db.set_session_state(session_id, SESSION_COMPLETE)

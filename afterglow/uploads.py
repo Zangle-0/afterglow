@@ -113,6 +113,15 @@ def _stored_filename(extension: str) -> str:
     return f"{stamp}-{suffix}.{extension}"
 
 
+def file_meta(kind: str) -> tuple[str, str]:
+    """Return (extension, content_type) for a detected upload kind."""
+    return _KINDS[kind]
+
+
+def stored_filename(extension: str) -> str:
+    return _stored_filename(extension)
+
+
 async def store_upload(
     upload,
     dest_dir: Path,

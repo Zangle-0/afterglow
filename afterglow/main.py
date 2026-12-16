@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 
 import logging
 
-from . import api, pipeline, security, video
+from . import api, pipeline, security, sessions, video
 from .config import Settings, get_settings
 from .db import (
     STATUS_ACTIVE,
@@ -61,6 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # orphans out, missing variants regenerated, legacy T1 uploads
     # published (or marked publish_failed) for the first time.
     pipeline.sweep_all(db, settings.data_dir)
+    sessions.sweep_expired_sessions(db, settings.data_dir)
     missing_tools = video.missing_media_tools()
     if missing_tools:
         log.critical(
@@ -246,7 +247,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         event = db.get_event(event_id)
         if event is None:
             return HTMLResponse("Event not found.", status_code=404)
-        db.set_upload_open(event_id, not bool(event["upload_open"]))
+        new_open = not bool(event["upload_open"])
+        db.set_upload_open(event_id, new_open)
+        if not new_open:
+            sessions.abort_event_sessions(db, settings.data_dir, event_id)
         return RedirectResponse(
             url=f"/admin/events/{event_id}", status_code=303
         )
@@ -363,6 +367,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {
                 "event": event,
                 "max_mb": settings.max_upload_bytes // (1024 * 1024),
+                "max_video_mb": settings.max_video_bytes // (1024 * 1024),
             },
         )
 
@@ -428,7 +433,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             size_bytes=size,
             content_type=content_type,
             sha256=sha256,
-            kind=kind,
+            kind="video" if kind == "video" else "photo",
             task_state=UPLOAD_TASK_QUEUED,
         )
         # Legacy page endpoint stays synchronous (frozen pre-T3

@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from afterglow import pipeline
+from afterglow import pipeline, sessions
 from afterglow.config import Settings
 from afterglow.db import (
     TASK_QUEUED,
@@ -154,6 +154,27 @@ def wait_until(predicate, timeout: float = 30.0) -> bool:
             return True
         time.sleep(0.05)
     return False
+
+
+def init_upload(client, event_id, filename, total_size, nickname="Alex"):
+    return client.post(
+        f"/api/v1/events/{event_id}/uploads/init",
+        json={"filename": filename, "total_size": total_size, "nickname": nickname},
+    )
+
+
+def put_chunk(client, event_id, session_id, index, payload):
+    return client.put(
+        f"/api/v1/events/{event_id}/uploads/{session_id}/chunks/{index}",
+        content=payload,
+        headers={"Content-Type": "application/octet-stream"},
+    )
+
+
+def complete_upload(client, event_id, session_id):
+    return client.post(
+        f"/api/v1/events/{event_id}/uploads/{session_id}/complete"
+    )
 
 
 # -- step 2: data layer ----------------------------------------------
@@ -531,3 +552,264 @@ def test_media_still_available_while_task_queued_returns_404(env):
         lambda: db.get_upload(upload_id)["task_state"] == "done", timeout=20
     )
     assert client.get(media_url(event_id, row["media_token"], "thumb")).status_code == 200
+
+
+# -- step 5: resumable uploads ---------------------------------------
+
+
+def test_chunk_upload_out_of_order_duplicate_and_hash(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    payload = (
+        b"\xff\xd8\xff\xe0"
+        + b"chunk-payload-" * 300_000
+        + b"\xff\xd9"
+    )
+    total = len(payload)
+    assert total > 4 * 1024 * 1024  # spans multiple chunks
+
+    init = init_upload(client, event_id, "big.jpg", total)
+    assert init.status_code == 201
+    body = init.json()
+    assert set(body) == {"session_id", "chunk_size", "expires_at"}
+    assert body["chunk_size"] == 4194304
+    session_id = body["session_id"]
+    chunk_size = body["chunk_size"]
+    chunks = [payload[i:i + chunk_size] for i in range(0, total, chunk_size)]
+    assert len(chunks) >= 2
+
+    # Out of order, wrong bytes then duplicate overwrite of chunk 0.
+    assert put_chunk(client, event_id, session_id, 1, chunks[1]).json()["received_chunks"] == [1]
+    assert put_chunk(client, event_id, session_id, 0, b"wrong").json()["received_chunks"] == [0, 1]
+    dup = put_chunk(client, event_id, session_id, 0, chunks[0])
+    assert dup.status_code == 200
+    assert dup.json()["received_chunks"] == [0, 1]
+
+    # Add a trailing empty-ish final chunk if present (out of order first).
+    for index in range(2, len(chunks)):
+        assert put_chunk(client, event_id, session_id, index, chunks[index]).status_code == 200
+
+    done = complete_upload(client, event_id, session_id)
+    assert done.status_code == 201, done.text
+    upload = done.json()
+    assert upload["task_state"] == "queued"
+    assert upload["status"] == "active"
+    assert upload["kind"] == "photo"
+    assert upload["original_filename"] == "big.jpg"
+    assert upload["size_bytes"] == total
+
+    db = Database(settings.db_path)
+    row = db.get_upload(upload["id"])
+    stored = settings.data_dir / row["stored_path"]
+    assert hashlib.sha256(stored.read_bytes()).hexdigest() == hashlib.sha256(payload).hexdigest()
+    assert not (settings.data_dir / "events" / event_id / "partial" / session_id).exists()
+    assert db.get_upload_session(event_id, session_id)["state"] == "complete"
+
+
+def test_chunk_resume_after_interruption(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    payload = b"\xff\xd8\xff\xe0" + b"Z" * (4_200_000) + b"\xff\xd9"
+    total = len(payload)
+    chunk_size = 4194304
+    init = init_upload(client, event_id, "resume.jpg", total, nickname="")
+    session_id = init.json()["session_id"]
+    first = payload[:chunk_size]
+    second = payload[chunk_size:]
+    assert put_chunk(client, event_id, session_id, 0, first).status_code == 200
+
+    # Client refreshes/reconnects: fetch received list from the server.
+    info = client.get(f"/api/v1/events/{event_id}/uploads/{session_id}")
+    assert info.status_code == 200
+    info_body = info.json()
+    assert info_body["received_chunks"] == [0]
+    assert info_body["state"] == "open"
+    assert info_body["total_size"] == total
+    assert info_body["chunk_size"] == chunk_size
+    assert info_body["session_id"] == session_id
+
+    # Missing chunk reported explicitly before completion.
+    missing = complete_upload(client, event_id, session_id)
+    assert missing.status_code == 409
+    assert missing.json()["error"]["code"] == "chunks_missing"
+    assert missing.json()["error"]["missing"] == [1]
+
+    assert put_chunk(client, event_id, session_id, 1, second).status_code == 200
+    done = complete_upload(client, event_id, session_id)
+    assert done.status_code == 201
+    upload_id = done.json()["id"]
+    db = Database(settings.db_path)
+    row = db.get_upload(upload_id)
+    stored = settings.data_dir / row["stored_path"]
+    assert hashlib.sha256(stored.read_bytes()).hexdigest() == hashlib.sha256(payload).hexdigest()
+    assert row["uploader_label"] == "guest"
+
+
+def test_chunk_upload_returns_immediately_and_photo_variants_reachable(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    payload = jpeg_bytes()
+    init = init_upload(client, event_id, "a.jpg", len(payload))
+    session_id = init.json()["session_id"]
+    assert put_chunk(client, event_id, session_id, 0, payload).status_code == 200
+    start = time.perf_counter()
+    done = complete_upload(client, event_id, session_id)
+    elapsed = time.perf_counter() - start
+    assert done.status_code == 201
+    body = done.json()
+    assert body["task_state"] == "queued"
+    assert elapsed < 5.0
+    db = Database(settings.db_path)
+    upload_id = body["id"]
+    assert wait_until(
+        lambda: db.get_upload(upload_id)["task_state"] == "done", timeout=20
+    )
+    assert db.get_upload(upload_id)["status"] == "active"
+    status = client.get(
+        f"/api/v1/events/{event_id}/uploads/{upload_id}/status"
+    ).json()
+    assert status == {"upload_id": upload_id, "task_state": "done", "status": "active"}
+    row = db.get_upload(upload_id)
+    thumb = client.get(media_url(event_id, row["media_token"], "thumb"))
+    assert thumb.status_code == 200
+
+
+def test_chunk_session_wrong_event_and_closed_and_expired(env, tmp_path):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    other_event = create_event(client, name="Other")
+    init = init_upload(client, event_id, "a.jpg", len(jpeg_bytes()))
+    session_id = init.json()["session_id"]
+    assert put_chunk(client, event_id, session_id, 0, jpeg_bytes()).status_code == 200
+
+    wrong_put = put_chunk(client, other_event, session_id, 0, jpeg_bytes())
+    assert wrong_put.status_code == 404
+    assert wrong_put.json()["error"]["code"] == "not_found"
+    wrong_get = client.get(f"/api/v1/events/{other_event}/uploads/{session_id}")
+    assert wrong_get.status_code == 404
+    wrong_done = complete_upload(client, other_event, session_id)
+    assert wrong_done.status_code == 404
+
+    # Expire via DB timestamp, then sweep.
+    conn = sqlite3.connect(settings.db_path)
+    conn.execute(
+        "UPDATE upload_sessions SET expires_at = '2020-01-01T00:00:00Z' WHERE id = ?",
+        (session_id,),
+    )
+    conn.commit()
+    conn.close()
+    partial = settings.data_dir / "events" / event_id / "partial" / session_id
+    assert partial.is_dir()
+    result = sessions.sweep_expired_sessions(Database(settings.db_path), settings.data_dir)
+    assert result["aborted"] >= 1
+    assert not partial.exists()
+    assert Database(settings.db_path).get_upload_session(event_id, session_id)["state"] == "aborted"
+    closed = client.get(f"/api/v1/events/{event_id}/uploads/{session_id}")
+    assert closed.status_code == 409
+    assert closed.json()["error"]["code"] == "session_closed"
+
+    # Host closing uploads aborts and cleans unfinished sessions.
+    init2 = init_upload(client, event_id, "b.jpg", 10)
+    sid2 = init2.json()["session_id"]
+    assert put_chunk(client, event_id, sid2, 0, b"0123456789").status_code == 200
+    partial2 = settings.data_dir / "events" / event_id / "partial" / sid2
+    assert partial2.is_dir()
+    client.post(f"/admin/events/{event_id}/toggle-upload")
+    assert not partial2.exists()
+    assert Database(settings.db_path).get_upload_session(event_id, sid2)["state"] == "aborted"
+    after_close = put_chunk(client, event_id, sid2, 0, b"0123456789")
+    assert after_close.status_code == 409
+    assert after_close.json()["error"]["code"] == "session_closed"
+
+
+def test_chunk_api_contract_errors_and_shapes(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    passcode_event = create_event(client, name="Locked", passcode="open-sesame")
+
+    bad_body = client.post(
+        f"/api/v1/events/{event_id}/uploads/init",
+        json={"filename": "", "total_size": 10, "nickname": "Alex"},
+    )
+    assert bad_body.status_code == 400
+    assert bad_body.json()["error"]["code"] == "invalid_request"
+
+    too_big = init_upload(client, event_id, "huge.mp4", settings.max_video_bytes + 1)
+    assert too_big.status_code == 413
+    assert too_big.json()["error"] == {
+        "code": "file_too_large",
+        "message": too_big.json()["error"]["message"],
+    }
+
+    missing_event = init_upload(client, "does-not-exist", "a.jpg", 10)
+    assert missing_event.status_code == 404
+    assert missing_event.json()["error"]["code"] == "not_found"
+
+    guest = TestClient(create_app(settings))
+    locked = init_upload(guest, passcode_event, "a.jpg", 10)
+    assert locked.status_code == 401
+    assert locked.json()["error"]["code"] == "passcode_required"
+
+    # Closed event rejects init with 403 uploads_closed.
+    client.post(f"/admin/events/{event_id}/toggle-upload")
+    closed = init_upload(client, event_id, "a.jpg", 10)
+    assert closed.status_code == 403
+    assert closed.json()["error"]["code"] == "uploads_closed"
+    client.post(f"/admin/events/{event_id}/toggle-upload")  # reopen
+
+    # Empty file and unsupported type at complete.
+    s0 = init_upload(client, event_id, "empty.bin", 0).json()["session_id"]
+    empty = complete_upload(client, event_id, s0)
+    assert empty.status_code == 400
+    assert empty.json()["error"]["code"] == "empty_file"
+
+    text = b"not a photo or video"
+    s1 = init_upload(client, event_id, "notes.txt", len(text)).json()["session_id"]
+    assert put_chunk(client, event_id, s1, 0, text).status_code == 200
+    unsupported = complete_upload(client, event_id, s1)
+    assert unsupported.status_code == 400
+    assert unsupported.json()["error"]["code"] == "unsupported_type"
+
+    # Fake video (image bytes with a video brand) is rejected at complete.
+    fake_video = b"\x00\x00\x00\x18ftypmp42" + jpeg_bytes()
+    s2 = init_upload(client, event_id, "fake.mp4", len(fake_video)).json()["session_id"]
+    assert put_chunk(client, event_id, s2, 0, fake_video).status_code == 200
+    fake = complete_upload(client, event_id, s2)
+    assert fake.status_code == 400
+    assert fake.json()["error"]["code"] == "unsupported_type"
+
+    # Out-of-range chunk index.
+    s3 = init_upload(client, event_id, "a.jpg", 10).json()["session_id"]
+    bad_index = put_chunk(client, event_id, s3, 5, b"0123456789")
+    assert bad_index.status_code == 400
+    assert bad_index.json()["error"]["code"] == "invalid_request"
+
+
+def test_chunk_upload_video_completes_to_variants(env, tmp_path):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    src = make_mp4(tmp_path / "clip.mp4", location=True)
+    payload = src.read_bytes()
+    init = init_upload(client, event_id, "clip.mp4", len(payload))
+    session_id = init.json()["session_id"]
+    assert put_chunk(client, event_id, session_id, 0, payload).status_code == 200
+    done = complete_upload(client, event_id, session_id)
+    assert done.status_code == 201
+    body = done.json()
+    assert body["task_state"] == "queued"
+    assert body["kind"] == "video"
+    db = Database(settings.db_path)
+    upload_id = body["id"]
+    assert wait_until(
+        lambda: db.get_upload(upload_id)["task_state"] == "done", timeout=40
+    )
+    row = db.get_upload(upload_id)
+    assert row["status"] == "active"
+    preview = client.get(media_url(event_id, row["media_token"], "preview"))
+    assert preview.status_code == 200

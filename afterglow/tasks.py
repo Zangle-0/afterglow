@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import pipeline
+from . import pipeline, sessions
 from .db import (
     STATUS_ACTIVE,
     UPLOAD_TASK_DONE,
@@ -90,7 +90,13 @@ class TaskWorker:
                 self._wake.wait(0.5)
                 self._wake.clear()
                 continue
-            self._run_task(task)
+            try:
+                self._run_task(task)
+            finally:
+                try:
+                    sessions.sweep_expired_sessions(self.db, self.data_dir)
+                except Exception:
+                    log.exception("session sweep after task failed")
 
     def _run_task(self, task: dict) -> None:
         upload_id = int(task["upload_id"])
