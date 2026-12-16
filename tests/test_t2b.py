@@ -670,7 +670,7 @@ def test_transcode_failure_visible_to_host(env, tmp_path):
         listing = client.get(f"/api/v1/admin/events/{event_id}/uploads").json()
         failed = next(item for item in listing["uploads"] if item["id"] == row["id"])
         assert failed["status"] == "publish_failed"
-        assert failed["failure_reason"]
+        assert failed["failure_code"] in pipeline.FAILURE_CODES
     else:
         assert resp.status_code == 400
 
@@ -700,7 +700,7 @@ def test_failed_task_retries_twice_then_host_retry_recovers(env):
     failed = next(item for item in listing["uploads"] if item["id"] == row["id"])
     assert failed["status"] == "publish_failed"
     assert failed["task_state"] == "failed"
-    assert failed["failure_reason"]
+    assert failed["failure_code"] in pipeline.FAILURE_CODES
 
     # Host can retry manually after fixing the original bytes.
     original = settings.data_dir / row["stored_path"]
@@ -710,6 +710,7 @@ def test_failed_task_retries_twice_then_host_retry_recovers(env):
     )
     assert retry.status_code == 200
     assert retry.json()["task_state"] == "queued"
+    assert retry.json()["failure_code"] is None
     assert wait_until(
         lambda: db.get_upload(row["id"])["task_state"] == "done", timeout=15
     )
@@ -1893,9 +1894,11 @@ def test_admin_home_event_overview_counts_and_latest_upload(env):
     listing = client.get("/api/v1/admin/events")
     assert listing.status_code == 200
     event = next(item for item in listing.json()["events"] if item["id"] == event_id)
-    assert event["upload_count"] == 2
+    # v1.2 counts only active uploads; processing video is not counted.
+    assert event["upload_count"] == 1
     assert event["photo_count"] == 1
-    assert event["video_count"] == 1
+    assert event["video_count"] == 0
+    assert event["failed_count"] == 0
     assert event["last_upload_at"] and event["last_upload_at"].startswith("20")
 
 
@@ -1931,13 +1934,13 @@ def test_failed_upload_error_reason_visible_to_host(env):
     db = Database(settings.db_path)
     upload_id = resp.json()["upload_id"]
     task = db.list_tasks(upload_id)[-1]
-    assert task["last_error"]
-    assert task["last_error"] != "publish_failed"
+    assert task["last_error"] in pipeline.FAILURE_CODES
+    assert task["last_error"] == "image_decode_failed"
     listing = client.get(f"/api/v1/admin/events/{event_id}/uploads").json()["uploads"]
     row = next(item for item in listing if item["id"] == upload_id)
-    assert row["failure_reason"]
-    assert "Processing failed." != row["failure_reason"]
-    assert str(settings.data_dir) not in row["failure_reason"]
+    assert row["failure_code"] == "image_decode_failed"
+    assert "failure_reason" not in row
+    assert str(settings.data_dir) not in json.dumps(row)
 
 
 def test_poster_short_clip_uses_midpoint(tmp_path):

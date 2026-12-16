@@ -7,6 +7,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import threading
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
@@ -87,57 +89,23 @@ def serialize_upload(
         if media:
             payload["media"] = media
     if host:
-        failed = (
-            upload["status"] == STATUS_PUBLISH_FAILED
-            or upload.get("task_state") == UPLOAD_TASK_FAILED
+        failed = upload["status"] == STATUS_PUBLISH_FAILED or (
+            upload.get("task_state") == UPLOAD_TASK_FAILED
+            and upload["status"] != STATUS_DELETED
         )
-        payload["failure_reason"] = (
-            human_failure_reason(db.get_last_task_error(upload["id"]))
-            if failed
-            else None
-        )
+        if failed:
+            stored = db.get_last_task_error(upload["id"])
+            payload["failure_code"] = (
+                stored if stored in pipeline.FAILURE_CODES else "unknown"
+            )
+        else:
+            payload["failure_code"] = None
         payload["original_url"] = (
             f"/media/{upload['event_id']}/{upload['media_token']}/original"
             if upload["status"] != STATUS_DELETED and upload.get("media_token")
             else None
         )
     return payload
-
-
-def human_failure_reason(raw: str | None) -> str:
-    """Turn an internal pipeline error into a safe, human-readable reason.
-
-    Never passes raw exception text (which may contain server paths or
-    other internal details) through to the host UI.
-    """
-    text = (raw or "").lower()
-    if "libx264" in text or "encoder" in text:
-        return "The video encoder (libx264) is not available on the server."
-    if "ffmpeg/ffprobe not available" in text or "ffmpeg" in text:
-        if "not available" in text:
-            return "Video tools are unavailable on the server."
-        return "The video could not be transcoded."
-    if "ffprobe could not read" in text:
-        return "The video file could not be read."
-    if "no video stream" in text:
-        return "The uploaded file has no video stream."
-    if "video stream has no dimensions" in text:
-        return "The video stream has invalid dimensions."
-    if "poster frame extraction failed" in text:
-        return "A video poster could not be generated."
-    if "heic decode failed" in text:
-        return "The HEIC photo could not be decoded."
-    if "location cleaning refused" in text:
-        return "The photo could not be cleaned of location data."
-    if (
-        "does not decode" in text
-        or "unrecognised image type" in text
-        or "cannot identify image" in text
-    ):
-        return "The image file is damaged or unsupported."
-    if "original unreadable" in text:
-        return "The original file could not be read."
-    return "Processing failed."
 
 
 def serialize_event(
@@ -208,6 +176,31 @@ def _video_unavailable_message() -> str:
     return "ffmpeg is not available on the server."
 
 
+class RateLimiter:
+    """In-memory per-key sliding-window limiter (single container)."""
+
+    def __init__(self, window_s: float = 60.0) -> None:
+        self.window_s = window_s
+        self._hits: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str, limit: int, now: float | None = None) -> bool:
+        current = time.monotonic() if now is None else now
+        cutoff = current - self.window_s
+        with self._lock:
+            hits = [
+                stamp
+                for stamp in self._hits.get(key, [])
+                if stamp > cutoff
+            ]
+            if len(hits) >= limit:
+                self._hits[key] = hits
+                return False
+            hits.append(current)
+            self._hits[key] = hits
+            return True
+
+
 def register_api_routes(
     app: FastAPI,
     db: Database,
@@ -216,6 +209,17 @@ def register_api_routes(
     is_admin,
     worker,
 ) -> None:
+    limiter = RateLimiter()
+    app.state.rate_limiter = limiter
+
+    def client_ip(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def rate_limit_error():
+        return api_error(
+            429, "rate_limited", "Too many attempts. Try again later."
+        )
+
     def admin_gate_api(request: Request):
         if not settings.admin_configured:
             return api_error(
@@ -253,9 +257,15 @@ def register_api_routes(
             return value
 
         try:
-            cursor = parse_int("cursor")
             limit = parse_int("limit", 100)
-            since = parse_int("since") if allow_since else None
+            if allow_since and params.get("since") is not None:
+                # since takes precedence over cursor and switches to
+                # id-ascending incremental mode.
+                since = parse_int("since")
+                cursor = None
+            else:
+                since = None
+                cursor = parse_int("cursor")
         except (TypeError, ValueError):
             return None, None, None, api_error(
                 400, "invalid_request", "Invalid pagination parameters."
@@ -310,6 +320,8 @@ def register_api_routes(
                 "admin_unconfigured",
                 "Admin password is not configured on the server.",
             )
+        if not limiter.allow(f"login:{client_ip(request)}", 5):
+            return rate_limit_error()
         try:
             raw = await request.json()
         except Exception:
@@ -347,7 +359,9 @@ def register_api_routes(
         if error is not None:
             return error
         events = [
-            serialize_event(event, include_stats=True)
+            serialize_event(
+                event, include_stats=True, include_failed_count=True
+            )
             for event in db.list_events()
         ]
         return {"events": events}
@@ -427,8 +441,9 @@ def register_api_routes(
         cursor, _, limit, error = parse_pagination(request)
         if error is not None:
             return error
+        uploader = request.query_params.get("uploader")
         rows, next_cursor = db.list_uploads_page(
-            event_id, cursor=cursor, limit=limit
+            event_id, cursor=cursor, limit=limit, uploader=uploader
         )
         return {
             "uploads": [
@@ -505,6 +520,8 @@ def register_api_routes(
 
     @app.post("/api/v1/events/{event_id}/unlock")
     async def guest_unlock(request: Request, event_id: str):
+        if not limiter.allow(f"unlock:{client_ip(request)}", 10):
+            return rate_limit_error()
         event = db.get_event(event_id)
         if event is None:
             return api_error(404, "not_found", "Not found.")
@@ -540,15 +557,20 @@ def register_api_routes(
         )
         if error is not None:
             return error
+        uploader = request.query_params.get("uploader")
+        host = bool(settings.admin_configured and is_admin(request))
         rows, next_cursor = db.list_uploads_page(
             event_id,
             cursor=cursor,
             since=since,
             limit=limit,
             only_published=True,
+            uploader=uploader,
         )
         return {
-            "uploads": [serialize_upload(db, upload) for upload in rows],
+            "uploads": [
+                serialize_upload(db, upload, host=host) for upload in rows
+            ],
             "next_cursor": next_cursor,
         }
 
@@ -618,6 +640,7 @@ def register_api_routes(
                 409, "invalid_state", "This upload is not in a failed state."
             )
         db.set_upload_status(parsed_upload_id, STATUS_PROCESSING)
+        db.clear_task_errors(parsed_upload_id)
         task_type = f"{upload.get('kind', 'photo')}_pipeline"
         db.create_task(parsed_upload_id, task_type)
         payload = serialize_upload(
@@ -927,3 +950,18 @@ def register_api_routes(
                 assembled.unlink(missing_ok=True)
             except OSError:
                 pass
+
+    # Unknown /api paths always answer unified JSON 404 (never the SPA shell).
+    @app.api_route(
+        "/api",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    )
+    def api_not_found_root():
+        return api_error(404, "not_found", "Not found.")
+
+    @app.api_route(
+        "/api/{rest:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    )
+    def api_not_found(rest: str):
+        return api_error(404, "not_found", "Not found.")

@@ -270,37 +270,34 @@ class Database:
             ).fetchone()
         return dict(row) if row else None
 
+    _EVENT_OVERVIEW_SELECT = (
+        "SELECT e.*,"
+        " COALESCE(SUM(CASE WHEN u.status = 'active' AND u.kind != 'video'"
+        " THEN 1 ELSE 0 END), 0) AS photo_count,"
+        " COALESCE(SUM(CASE WHEN u.status = 'active' AND u.kind = 'video'"
+        " THEN 1 ELSE 0 END), 0) AS video_count,"
+        " COALESCE(SUM(CASE WHEN u.status = 'active' THEN 1 ELSE 0 END), 0)"
+        " AS upload_count,"
+        " COALESCE(SUM(CASE WHEN u.status = ? THEN 1 ELSE 0 END), 0)"
+        " AS failed_count,"
+        " MAX(CASE WHEN u.status != ? THEN u.created_at END) AS last_upload_at"
+        " FROM events e LEFT JOIN uploads u ON u.event_id = e.id"
+    )
+
     def list_events(self) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT e.*, COUNT(u.id) AS upload_count,"
-                " COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND u.kind != 'video'"
-                " THEN 1 ELSE 0 END), 0) AS photo_count,"
-                " COALESCE(SUM(CASE WHEN u.kind = 'video' THEN 1 ELSE 0 END), 0)"
-                " AS video_count,"
-                " COALESCE(SUM(CASE WHEN u.status = ? THEN 1 ELSE 0 END), 0)"
-                " AS failed_count,"
-                " MAX(u.created_at) AS last_upload_at"
-                " FROM events e LEFT JOIN uploads u ON u.event_id = e.id"
-                " GROUP BY e.id ORDER BY e.created_at DESC",
-                (STATUS_PUBLISH_FAILED,),
+                self._EVENT_OVERVIEW_SELECT
+                + " GROUP BY e.id ORDER BY e.created_at DESC",
+                (STATUS_PUBLISH_FAILED, STATUS_DELETED),
             ).fetchall()
         return [dict(r) for r in rows]
 
     def get_event_overview(self, event_id: str) -> dict | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT e.*, COUNT(u.id) AS upload_count,"
-                " COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND u.kind != 'video'"
-                " THEN 1 ELSE 0 END), 0) AS photo_count,"
-                " COALESCE(SUM(CASE WHEN u.kind = 'video' THEN 1 ELSE 0 END), 0)"
-                " AS video_count,"
-                " COALESCE(SUM(CASE WHEN u.status = ? THEN 1 ELSE 0 END), 0)"
-                " AS failed_count,"
-                " MAX(u.created_at) AS last_upload_at"
-                " FROM events e LEFT JOIN uploads u ON u.event_id = e.id"
-                " WHERE e.id = ? GROUP BY e.id",
-                (STATUS_PUBLISH_FAILED, event_id),
+                self._EVENT_OVERVIEW_SELECT + " WHERE e.id = ? GROUP BY e.id",
+                (STATUS_PUBLISH_FAILED, STATUS_DELETED, event_id),
             ).fetchone()
         return dict(row) if row else None
 
@@ -380,27 +377,36 @@ class Database:
         since: int | None = None,
         limit: int = 100,
         only_published: bool = False,
+        uploader: str | None = None,
     ) -> tuple[list[dict], int | None]:
-        """Cursor-paginated uploads ordered by id ascending.
+        """Paginated uploads per contract v1.2 5.4.
 
-        Cursor and since are both upload-id lower bounds (id > bound).
-        Returns (uploads, next_cursor); next_cursor is None when there
-        are no more rows.
+        Default order is id descending with ``cursor`` returning rows with
+        id < cursor. ``since`` switches to id-ascending incremental rows
+        with id > since and takes precedence over cursor.
         """
         clauses = ["event_id = ?"]
         params: list = [event_id]
-        bounds = [value for value in (cursor, since) if value is not None]
-        if bounds:
-            clauses.append("id > ?")
-            params.append(max(bounds))
         if only_published:
             clauses.append("status = ?")
             clauses.append("task_state = ?")
             params.extend([STATUS_ACTIVE, UPLOAD_TASK_DONE])
+        if uploader is not None:
+            clauses.append("uploader_label = ?")
+            params.append(uploader)
+        if since is not None:
+            clauses.append("id > ?")
+            params.append(since)
+            order = "id ASC"
+        else:
+            if cursor is not None:
+                clauses.append("id < ?")
+                params.append(cursor)
+            order = "id DESC"
         sql = (
             "SELECT * FROM uploads WHERE "
             + " AND ".join(clauses)
-            + " ORDER BY id ASC LIMIT ?"
+            + f" ORDER BY {order} LIMIT ?"
         )
         params.append(limit + 1)
         with self._connect() as conn:
@@ -411,10 +417,11 @@ class Database:
         return [dict(r) for r in rows], next_cursor
 
     def get_last_task_error(self, upload_id: int) -> str | None:
+        """Return the latest task's stored failure code (None if cleared)."""
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT last_error FROM tasks WHERE upload_id = ?"
-                " AND last_error IS NOT NULL ORDER BY id DESC LIMIT 1",
+                " ORDER BY id DESC LIMIT 1",
                 (upload_id,),
             ).fetchone()
         return row["last_error"] if row else None
@@ -706,6 +713,15 @@ class Database:
                 (TASK_DONE, reason, now, upload_id, TASK_QUEUED),
             )
             return cursor.rowcount
+
+    def clear_task_errors(self, upload_id: int) -> None:
+        """Retry clears previously stored failure codes."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET last_error = NULL WHERE upload_id = ?"
+                " AND state = ?",
+                (upload_id, TASK_FAILED),
+            )
 
     # -- resumable upload sessions -----------------------------------
 

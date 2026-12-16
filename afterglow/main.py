@@ -213,6 +213,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def guest_spa(event_id: str):
         return frontend_index()
 
+    # Contract v1.2 SPA fallback: only non-/api/, non-/media/,
+    # non-/healthz GET requests serve index.html. Unknown API paths are
+    # handled as unified JSON 404 by api.py; media/healthz prefixes never
+    # fall back to HTML.
+    @app.get("/{full_path:path}")
+    def spa_fallback(full_path: str):
+        first = full_path.split("/", 1)[0]
+        if full_path.startswith("assets/"):
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        if first == "api":
+            return JSONResponse(
+                {"error": {"code": "not_found", "message": "Not found."}},
+                status_code=404,
+            )
+        # Never fall back to HTML for media, health probes, or storage-shaped
+        # paths (guessed original paths must stay indistinguishable 404s).
+        if first in ("media", "healthz", "data", "events", "uploads"):
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        return frontend_index()
+
     return app
 
 

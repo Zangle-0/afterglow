@@ -211,7 +211,15 @@ def test_originals_not_served_over_http(env):
     stored = next((settings.data_dir / "events" / event_id).rglob("*.jpg"))
     rel = stored.relative_to(settings.data_dir).as_posix()
     for guess in (f"/data/{rel}", f"/{rel}", f"/events/{event_id}/uploads/Alex/{stored.name}"):
-        assert client.get(guess).status_code == 404
+        resp = client.get(guess)
+        # v1.2 SPA fallback only serves index.html for unknown GET paths;
+        # the original image bytes are never exposed.
+        assert resp.status_code == 404 or (
+            resp.status_code == 200
+            and resp.headers["content-type"].startswith("text/html")
+            and '<div id="root"></div>' in resp.text
+        )
+        assert not resp.content.startswith(b"\xff\xd8\xff")
 
 
 def test_persistence_across_restart(env):
@@ -228,4 +236,12 @@ def test_persistence_across_restart(env):
     assert listing.status_code == 200
     event = next(item for item in listing.json()["events"] if item["id"] == event_id)
     assert event["name"] == "Dinner"
-    assert event["upload_count"] == 1
+    # Fake JPEG bytes are accepted then fail decode; the row persists and
+    # v1.2 active-only counts exclude publish_failed.
+    assert event["upload_count"] == 0
+    assert event["failed_count"] == 1
+    uploads = client2.get(
+        f"/api/v1/admin/events/{event_id}/uploads"
+    ).json()["uploads"]
+    assert len(uploads) == 1
+    assert uploads[0]["original_filename"] == "a.jpg"

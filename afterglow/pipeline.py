@@ -63,12 +63,31 @@ VARIANT_JPEG_QUALITY = 80
 HEIC_JPEG_QUALITY = 92
 
 
+# Contract v1.2 failure_code enum stored in tasks.last_error and
+# returned to the host instead of raw exception text.
+FAILURE_CODES = frozenset(
+    {
+        "image_decode_failed",
+        "image_processing_failed",
+        "video_transcode_failed",
+        "video_poster_failed",
+        "validation_failed",
+        "storage_unavailable",
+        "unknown",
+    }
+)
+
+
 def expected_variant_kinds(kind: str) -> tuple[str, ...]:
     return VIDEO_VARIANT_KINDS if kind == "video" else PHOTO_VARIANT_KINDS
 
 
 class PublishFailed(Exception):
     """The original cannot be published safely; mark publish_failed."""
+
+    def __init__(self, message: str, code: str = "image_processing_failed"):
+        super().__init__(message)
+        self.code = code
 
 
 def _sha256(data: bytes) -> str:
@@ -148,18 +167,24 @@ def _clean_original(data: bytes, kind: str) -> bytes:
         try:
             image = _open_image(data)
         except Exception as exc:
-            raise PublishFailed(f"HEIC decode failed: {exc}") from exc
+            raise PublishFailed(
+                f"HEIC decode failed: {exc}", "image_decode_failed"
+            ) from exc
         image = ImageOps.exif_transpose(image).convert("RGB")
         buffer = io.BytesIO()
         image.save(buffer, "JPEG", quality=HEIC_JPEG_QUALITY)
         data = buffer.getvalue()
     cleaned = remove_location(data)
     if cleaned is None:
-        raise PublishFailed("location cleaning refused this file")
+        raise PublishFailed(
+            "location cleaning refused this file", "image_processing_failed"
+        )
     try:
         _open_image(cleaned)
     except Exception as exc:
-        raise PublishFailed(f"cleaned image does not decode: {exc}") from exc
+        raise PublishFailed(
+            f"cleaned image does not decode: {exc}", "image_processing_failed"
+        ) from exc
     return cleaned
 
 
@@ -231,7 +256,7 @@ def process_upload(
         data = original_path.read_bytes()
     except OSError as exc:
         log.warning("upload %s: original unreadable: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=None, error=f"original unreadable: {exc}")
+        return _fail(db, data_dir, upload, sha256=None, error="storage_unavailable")
 
     digest = _sha256(data)
     if (
@@ -246,11 +271,16 @@ def process_upload(
     kind = detect_kind(data[:16])
     if kind is None:
         log.warning("upload %s: unrecognised image type", upload_id)
-        return _fail(db, data_dir, upload, sha256=digest, error="unrecognised image type")
+        return _fail(db, data_dir, upload, sha256=digest, error="validation_failed")
 
     try:
         probe = _open_image(data)
         taken_at = _extract_taken_at(probe)
+    except Exception as exc:
+        log.warning("upload %s: image decode failed: %s", upload_id, exc)
+        return _fail(db, data_dir, upload, sha256=digest, error="image_decode_failed")
+
+    try:
         cleaned = _clean_original(data, kind)
         publish_image = _open_image(cleaned)
         display = ImageOps.exif_transpose(publish_image)
@@ -264,10 +294,12 @@ def process_upload(
         }
     except PublishFailed as exc:
         log.warning("upload %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest, error=str(exc))
+        return _fail(db, data_dir, upload, sha256=digest, error=exc.code)
     except Exception as exc:  # decode/encode surprises must not publish
         log.warning("upload %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest, error=str(exc))
+        return _fail(
+            db, data_dir, upload, sha256=digest, error="image_processing_failed"
+        )
 
     current = db.get_upload(upload_id)
     if current is None or current["status"] == db_module.STATUS_DELETED:
@@ -276,7 +308,7 @@ def process_upload(
         variants = _write_renditions(data_dir, upload, renditions)
     except Exception as exc:
         log.warning("upload %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest, error=str(exc))
+        return _fail(db, data_dir, upload, sha256=digest, error="storage_unavailable")
 
     if not db.finalize_upload_pipeline(
         upload_id,
@@ -314,7 +346,7 @@ def _process_video(
         data = original_path.read_bytes()
     except OSError as exc:
         log.warning("video %s: original unreadable: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=None, error=f"original unreadable: {exc}")
+        return _fail(db, data_dir, upload, sha256=None, error="storage_unavailable")
 
     digest = _sha256(data)
     if (
@@ -332,12 +364,21 @@ def _process_video(
         poster_tmp = temp_dir / "poster.jpg"
         try:
             info = video_module.probe_video(original_path)
+        except Exception as exc:
+            log.warning("video %s: validation failed: %s", upload_id, exc)
+            return _fail(db, data_dir, upload, sha256=digest, error="validation_failed")
+        try:
             video_module.transcode_preview(original_path, preview_tmp)
             preview_bytes = preview_tmp.read_bytes()
             preview_info = video_module.probe_video(preview_tmp)
             preview_width = int(preview_info["width"])
             preview_height = int(preview_info["height"])
-
+        except Exception as exc:
+            log.warning("video %s: transcode failed: %s", upload_id, exc)
+            return _fail(
+                db, data_dir, upload, sha256=digest, error="video_transcode_failed"
+            )
+        try:
             video_module.extract_poster(preview_tmp, poster_tmp)
             poster_raw = poster_tmp.read_bytes()
             cleaned_poster = _clean_original(poster_raw, "jpeg")
@@ -368,8 +409,10 @@ def _process_video(
                 ),
             }
         except Exception as exc:
-            log.warning("video %s: publish failed: %s", upload_id, exc)
-            return _fail(db, data_dir, upload, sha256=digest, error=str(exc))
+            log.warning("video %s: poster failed: %s", upload_id, exc)
+            return _fail(
+                db, data_dir, upload, sha256=digest, error="video_poster_failed"
+            )
 
     current = db.get_upload(upload_id)
     if current is None or current["status"] == db_module.STATUS_DELETED:
@@ -378,7 +421,7 @@ def _process_video(
         variants = _write_renditions(data_dir, upload, renditions)
     except Exception as exc:
         log.warning("video %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest, error=str(exc))
+        return _fail(db, data_dir, upload, sha256=digest, error="storage_unavailable")
 
     if not db.finalize_upload_pipeline(
         upload_id,
@@ -431,10 +474,11 @@ def _fail(
     if not updated:
         _remove_variant_files(db, data_dir, upload)
         return {"status": db_module.STATUS_DELETED, "skipped": True}
+    code = error if error in FAILURE_CODES else "unknown"
     return {
         "status": db_module.STATUS_PUBLISH_FAILED,
         "skipped": False,
-        "error": error or "publish_failed",
+        "error": code,
     }
 
 

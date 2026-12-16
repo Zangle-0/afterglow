@@ -328,9 +328,12 @@ def test_admin_event_create_list_detail_and_guest_urls(env, monkeypatch):
     events = listing.json()["events"]
     assert [event["id"] for event in events] == [second["id"], first["id"]]
     overview = events[0]
-    assert overview["upload_count"] == 3
-    assert overview["photo_count"] == 2
-    assert overview["video_count"] == 1
+    # v1.2: upload_count/photo_count/video_count only count status=active;
+    # failed_count counts publish_failed; processing is excluded.
+    assert overview["upload_count"] == 1
+    assert overview["photo_count"] == 1
+    assert overview["video_count"] == 0
+    assert overview["failed_count"] == 1
     assert overview["last_upload_at"] is not None
     assert overview["requires_passcode"] is False
     assert "guest_urls" not in overview
@@ -339,7 +342,9 @@ def test_admin_event_create_list_detail_and_guest_urls(env, monkeypatch):
     assert detail.status_code == 200
     detail_body = detail.json()
     assert detail_body["failed_count"] == 1
-    assert detail_body["upload_count"] == 3
+    assert detail_body["upload_count"] == 1
+    assert detail_body["photo_count"] == 1
+    assert detail_body["video_count"] == 0
     assert detail_body["guest_urls"]["lan"] == f"http://testserver/e/{second['id']}"
     assert detail_body["guest_urls"]["public"] == ""
     assert client.get("/api/v1/admin/events/does-not-exist").status_code == 404
@@ -448,7 +453,10 @@ def test_admin_uploads_list_all_states_and_media_shape(env, tmp_path):
         task_state="queued",
     )
 
-    # Pagination: limit=2 walks the whole list ascending with next_cursor.
+    # v1.2 Pagination: default id descending; cursor returns id < cursor.
+    all_ids = sorted(
+        [photo["id"], video["id"], broken["id"], processing_id], reverse=True
+    )
     seen = []
     cursor = None
     while True:
@@ -464,15 +472,27 @@ def test_admin_uploads_list_all_states_and_media_shape(env, tmp_path):
         cursor = body["next_cursor"]
         if cursor is None:
             break
-    assert [item["id"] for item in seen] == sorted(
-        [photo["id"], video["id"], broken["id"], processing_id]
-    )
+    assert [item["id"] for item in seen] == all_ids
+
+    # uploader exact filter works with descending cursor pagination.
+    filtered = client.get(
+        f"/api/v1/admin/events/{event_id}/uploads",
+        params={"uploader": "Bea"},
+    ).json()
+    assert [item["id"] for item in filtered["uploads"]] == [video["id"]]
+    assert filtered["next_cursor"] is None
+    filtered_none = client.get(
+        f"/api/v1/admin/events/{event_id}/uploads",
+        params={"uploader": "Nobody"},
+    ).json()
+    assert filtered_none == {"uploads": [], "next_cursor": None}
 
     by_id = {item["id"]: item for item in seen}
     photo_row = by_id[photo["id"]]
     assert photo_row["status"] == "deleted"
     assert "media" not in photo_row
-    assert photo_row["failure_reason"] is None
+    assert photo_row["failure_code"] is None
+    assert "failure_reason" not in photo_row
     assert photo_row["original_url"] is None
 
     video_row = by_id[video["id"]]
@@ -487,22 +507,24 @@ def test_admin_uploads_list_all_states_and_media_shape(env, tmp_path):
     assert video_row["original_url"] == (
         f"/media/{event_id}/{db.get_upload(video['id'])['media_token']}/original"
     )
-    assert video_row["failure_reason"] is None
+    assert video_row["failure_code"] is None
 
     broken_row = by_id[broken["id"]]
     assert broken_row["status"] == "publish_failed"
     assert broken_row["task_state"] == "failed"
     assert "media" not in broken_row
-    assert isinstance(broken_row["failure_reason"], str)
-    assert broken_row["failure_reason"]
-    assert str(settings.data_dir) not in broken_row["failure_reason"]
+    assert broken_row["failure_code"] == "image_decode_failed"
+    assert "failure_reason" not in broken_row
+    serialized_broken = json.dumps(broken_row)
+    assert str(settings.data_dir) not in serialized_broken
+    assert "Errno" not in serialized_broken
     assert broken_row["original_url"] is not None
 
     processing_row = by_id[processing_id]
     assert processing_row["status"] == "processing"
     assert processing_row["task_state"] == "queued"
     assert "media" not in processing_row
-    assert processing_row["failure_reason"] is None
+    assert processing_row["failure_code"] is None
 
     # Contract upload fields are all present; guest serialization has no host fields.
     base_fields = {
@@ -511,10 +533,15 @@ def test_admin_uploads_list_all_states_and_media_shape(env, tmp_path):
         "height", "duration_s", "taken_at", "created_at", "task_state",
     }
     assert base_fields <= set(photo_row)
-    guest_gallery = client.get(f"/api/v1/events/{event_id}/gallery").json()
+    guest = TestClient(create_app(settings))
+    guest_gallery = guest.get(f"/api/v1/events/{event_id}/gallery").json()
     guest_upload = guest_gallery["uploads"][0]
+    assert "failure_code" not in guest_upload
     assert "failure_reason" not in guest_upload
     assert "original_url" not in guest_upload
+    # Host cookie on the guest gallery gets the additive original_url.
+    host_gallery = client.get(f"/api/v1/events/{event_id}/gallery").json()
+    assert host_gallery["uploads"][0]["original_url"].endswith("/original")
 
     assert client.get(
         f"/api/v1/admin/events/{event_id}/uploads", params={"limit": 0}
@@ -697,7 +724,8 @@ def test_gallery_pagination_since_and_active_only(env):
     full = client.get(f"/api/v1/events/{event_id}/gallery")
     assert full.status_code == 200
     body = full.json()
-    assert [item["id"] for item in body["uploads"]] == ids
+    # v1.2: default descending (newest first).
+    assert [item["id"] for item in body["uploads"]] == list(reversed(ids))
     assert body["next_cursor"] is None
     for item in body["uploads"]:
         assert item["status"] == "active"
@@ -707,20 +735,69 @@ def test_gallery_pagination_since_and_active_only(env):
     page1 = client.get(
         f"/api/v1/events/{event_id}/gallery", params={"limit": 2}
     ).json()
-    assert [item["id"] for item in page1["uploads"]] == ids[:2]
+    assert [item["id"] for item in page1["uploads"]] == [ids[2], ids[1]]
     assert page1["next_cursor"] == ids[1]
     page2 = client.get(
         f"/api/v1/events/{event_id}/gallery",
         params={"cursor": page1["next_cursor"], "limit": 2},
     ).json()
-    assert [item["id"] for item in page2["uploads"]] == ids[2:]
+    assert [item["id"] for item in page2["uploads"]] == [ids[0]]
     assert page2["next_cursor"] is None
 
+    # uploader exact filter, combined with cursor and since.
+    only_bea = client.get(
+        f"/api/v1/events/{event_id}/gallery", params={"uploader": "Bea"}
+    ).json()
+    assert [item["id"] for item in only_bea["uploads"]] == [ids[2]]
+    alex_page1 = client.get(
+        f"/api/v1/events/{event_id}/gallery",
+        params={"uploader": "Alex", "limit": 1},
+    ).json()
+    assert [item["id"] for item in alex_page1["uploads"]] == [ids[1]]
+    assert alex_page1["next_cursor"] == ids[1]
+    alex_page2 = client.get(
+        f"/api/v1/events/{event_id}/gallery",
+        params={"uploader": "Alex", "cursor": ids[1], "limit": 5},
+    ).json()
+    assert [item["id"] for item in alex_page2["uploads"]] == [ids[0]]
+    alex_since = client.get(
+        f"/api/v1/events/{event_id}/gallery",
+        params={"uploader": "Alex", "since": ids[0]},
+    ).json()
+    assert [item["id"] for item in alex_since["uploads"]] == [ids[1]]
+    assert client.get(
+        f"/api/v1/events/{event_id}/gallery", params={"uploader": "Nobody"}
+    ).json() == {"uploads": [], "next_cursor": None}
+
+    # since is ascending, supports incremental next_cursor by passing it
+    # back as since, and takes precedence over cursor if both are sent.
     incremental = client.get(
         f"/api/v1/events/{event_id}/gallery", params={"since": ids[0]}
     ).json()
     assert [item["id"] for item in incremental["uploads"]] == ids[1:]
     assert incremental["next_cursor"] is None
+    step1 = client.get(
+        f"/api/v1/events/{event_id}/gallery",
+        params={"since": ids[0], "limit": 1},
+    ).json()
+    assert [item["id"] for item in step1["uploads"]] == [ids[1]]
+    assert step1["next_cursor"] == ids[1]
+    step2 = client.get(
+        f"/api/v1/events/{event_id}/gallery",
+        params={"since": step1["next_cursor"], "limit": 1},
+    ).json()
+    assert [item["id"] for item in step2["uploads"]] == [ids[2]]
+    assert step2["next_cursor"] is None
+    since_wins = client.get(
+        f"/api/v1/events/{event_id}/gallery",
+        params={"since": ids[0], "cursor": ids[2]},
+    ).json()
+    assert [item["id"] for item in since_wins["uploads"]] == ids[1:]
+    # Invalid cursor is ignored when since is present.
+    assert client.get(
+        f"/api/v1/events/{event_id}/gallery",
+        params={"since": ids[0], "cursor": "bad"},
+    ).status_code == 200
     empty = client.get(
         f"/api/v1/events/{event_id}/gallery", params={"since": ids[-1]}
     ).json()
@@ -773,7 +850,7 @@ def test_healthz_libx264_annotation_and_video_blocked(
     assert photo["status"] == "active"
 
 
-def test_failure_reason_is_sanitized_for_host(env, monkeypatch):
+def test_failure_code_is_classified_and_sanitized_for_host(env, monkeypatch):
     client, settings = env
     login_api(client)
     event = create_event_api(client, "Errors")
@@ -790,17 +867,175 @@ def test_failure_reason_is_sanitized_for_host(env, monkeypatch):
     upload = upload_file(client, event_id, jpeg_bytes(), "bad.jpg")
     assert upload["status"] == "publish_failed"
     assert upload["task_state"] == "failed"
-    assert upload["failure_reason"] == "The original file could not be read."
+    # Raw/unexpected error text is normalized to the enum and never returned.
+    assert upload["failure_code"] == "unknown"
+    assert "failure_reason" not in upload
     assert str(settings.data_dir) not in json.dumps(upload)
     assert "Errno" not in json.dumps(upload)
+    db = Database(settings.db_path)
+    task = db.list_tasks(upload["id"])[-1]
+    assert task["last_error"] == "unknown"
 
-    assert api.human_failure_reason("HEIC decode failed: cannot open") == (
-        "The HEIC photo could not be decoded."
+    # Retry clears the stored failure code and returns null failure_code.
+    monkeypatch.setattr(
+        pipeline,
+        "process_upload",
+        lambda db, data_dir, upload_id, **kw: {
+            "status": "publish_failed",
+            "skipped": False,
+            "error": "image_processing_failed",
+        },
     )
-    assert api.human_failure_reason("ffmpeg transcode failed: /tmp/x") == (
-        "The video could not be transcoded."
+    retried = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{upload['id']}/retry"
     )
-    assert api.human_failure_reason(None) == "Processing failed."
+    assert retried.status_code == 200
+    assert retried.json()["task_state"] == "queued"
+    assert retried.json()["failure_code"] is None
+
+
+def test_pipeline_failure_code_classification(env, monkeypatch, tmp_path):
+    client, settings = env
+    login_api(client)
+    event = create_event_api(client, "Classification")
+    event_id = event["id"]
+    db = Database(settings.db_path)
+
+    def add_upload(kind: str, filename: str, payload: bytes) -> int:
+        stored = (
+            settings.data_dir
+            / "events"
+            / event_id
+            / "uploads"
+            / "Alex"
+            / filename
+        )
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        stored.write_bytes(payload)
+        return db.add_upload(
+            event_id=event_id,
+            uploader_label="Alex",
+            original_filename=filename,
+            stored_path=stored.relative_to(settings.data_dir).as_posix(),
+            size_bytes=len(payload),
+            content_type="image/jpeg" if kind == "photo" else "video/mp4",
+            sha256=None,
+            kind=kind,
+            task_state="queued",
+            status="processing",
+        )
+
+    # image_decode_failed: corrupt JPEG bytes.
+    decode_id = add_upload(
+        "photo", "decode.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 40 + b"\xff\xd9"
+    )
+    result = pipeline.process_upload(db, settings.data_dir, decode_id, sweep_after=False)
+    assert result["error"] == "image_decode_failed"
+
+    # image_processing_failed: cleaner refuses the file.
+    processing_id = add_upload("photo", "clean.jpg", jpeg_bytes())
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline, "remove_location", lambda data: None)
+        result = pipeline.process_upload(
+            db, settings.data_dir, processing_id, sweep_after=False
+        )
+    assert result["error"] == "image_processing_failed"
+
+    # validation_failed: video probe failure.
+    video_path = make_mp4(tmp_path / "clip.mp4")
+    video_bytes = video_path.read_bytes()
+    video_id = add_upload("video", "clip.mp4", video_bytes)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "afterglow.video.probe_video",
+            lambda path: (_ for _ in ()).throw(video_module.VideoError("bad")),
+        )
+        result = pipeline.process_upload(
+            db, settings.data_dir, video_id, sweep_after=False
+        )
+    assert result["error"] == "validation_failed"
+
+    # video_transcode_failed.
+    transcode_id = add_upload("video", "transcode.mp4", video_bytes)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "afterglow.video.probe_video",
+            lambda path: {
+                "duration_s": 1.0,
+                "taken_at": None,
+                "width": 320,
+                "height": 240,
+                "video_codec": "h264",
+                "has_audio": False,
+            },
+        )
+        patch.setattr(
+            "afterglow.video.transcode_preview",
+            lambda src, dst: (_ for _ in ()).throw(
+                video_module.VideoError("fail")
+            ),
+        )
+        result = pipeline.process_upload(
+            db, settings.data_dir, transcode_id, sweep_after=False
+        )
+    assert result["error"] == "video_transcode_failed"
+
+    # video_poster_failed.
+    poster_id = add_upload("video", "poster.mp4", video_bytes)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "afterglow.video.probe_video",
+            lambda path: {
+                "duration_s": 1.0,
+                "taken_at": None,
+                "width": 320,
+                "height": 240,
+                "video_codec": "h264",
+                "has_audio": False,
+            },
+        )
+
+        def fake_transcode(src, dst):
+            dst.write_bytes(b"preview")
+            return {"duration_s": 1.0}
+
+        patch.setattr(video_module, "transcode_preview", fake_transcode)
+        patch.setattr(
+            "afterglow.video.extract_poster",
+            lambda src, dst: (_ for _ in ()).throw(
+                video_module.VideoError("poster fail")
+            ),
+        )
+        result = pipeline.process_upload(
+            db, settings.data_dir, poster_id, sweep_after=False
+        )
+    assert result["error"] == "video_poster_failed"
+
+    # storage_unavailable: original cannot be read.
+    storage_id = add_upload("photo", "storage.jpg", jpeg_bytes())
+    stored = settings.data_dir / db.get_upload(storage_id)["stored_path"]
+    original_read = Path.read_bytes
+
+    def fail_for_storage(self):
+        if self == stored:
+            raise OSError("disk error")
+        return original_read(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", fail_for_storage)
+        result = pipeline.process_upload(
+            db, settings.data_dir, storage_id, sweep_after=False
+        )
+    assert result["error"] == "storage_unavailable"
+    assert pipeline.FAILURE_CODES == {
+        "image_decode_failed",
+        "image_processing_failed",
+        "video_transcode_failed",
+        "video_poster_failed",
+        "validation_failed",
+        "storage_unavailable",
+        "unknown",
+    }
 
 
 def test_large_chunk_upload_interrupt_resume(env):
@@ -918,6 +1153,154 @@ def test_frontend_spa_routes_and_retired_legacy_endpoints(env):
     for method, path in retired:
         resp = getattr(client, method)(path)
         assert resp.status_code in (404, 405), (path, resp.status_code)
+
+    # v1.2 SPA fallback: unknown GET routes serve the shell, except
+    # /api/, /media/ and /healthz prefixes.
+    fallback = client.get("/some/spa/route")
+    assert fallback.status_code == 200
+    assert '<div id="root"></div>' in fallback.text
+
+    unknown_api = client.get("/api/v1/does-not-exist")
+    assert unknown_api.status_code == 404
+    assert unknown_api.headers["content-type"].startswith("application/json")
+    assert unknown_api.json() == {
+        "error": {"code": "not_found", "message": "Not found."}
+    }
+    assert "<html" not in unknown_api.text.lower()
+    post_api = client.post("/api/v1/does-not-exist", json={})
+    assert post_api.status_code == 404
+    assert post_api.json()["error"]["code"] == "not_found"
+    assert client.get("/api").status_code == 404
+
+    missing_media = client.get(f"/media/{event_id}/token/thumb/extra")
+    assert missing_media.status_code == 404
+    assert missing_media.headers["content-type"].startswith("application/json")
+    assert "<html" not in missing_media.text.lower()
+    missing_health = client.get("/healthz/extra")
+    assert missing_health.status_code == 404
+    assert missing_health.headers["content-type"].startswith("application/json")
+    assert "<html" not in missing_health.text.lower()
+    # Non-GET on an arbitrary path never returns the SPA shell.
+    assert "<html" not in client.post("/some/spa/route").text.lower()
+
+
+def test_event_counts_v12_active_only_and_last_upload_excludes_deleted(env):
+    client, settings = env
+    login_api(client)
+    event = create_event_api(client, "Counts")
+    event_id = event["id"]
+    photo = upload_file(client, event_id, jpeg_bytes(), "p.jpg", nickname="Alex")
+    db = Database(settings.db_path)
+
+    stored = settings.data_dir / "events" / event_id / "uploads" / "Alex" / "v.mp4"
+    stored.parent.mkdir(parents=True, exist_ok=True)
+    stored.write_bytes(b"video")
+    db.add_upload(
+        event_id=event_id,
+        uploader_label="Alex",
+        original_filename="v.mp4",
+        stored_path=stored.relative_to(settings.data_dir).as_posix(),
+        size_bytes=5,
+        content_type="video/mp4",
+        sha256="v",
+        kind="video",
+        status="processing",
+        task_state="processing",
+    )
+    failed_stored = stored.parent / "bad.jpg"
+    failed_stored.write_bytes(b"bad")
+    db.add_upload(
+        event_id=event_id,
+        uploader_label="Bea",
+        original_filename="bad.jpg",
+        stored_path=failed_stored.relative_to(settings.data_dir).as_posix(),
+        size_bytes=3,
+        content_type="image/jpeg",
+        sha256="bad",
+        kind="photo",
+        status="publish_failed",
+        task_state="failed",
+    )
+
+    overview = client.get(f"/api/v1/admin/events/{event_id}").json()
+    assert overview["photo_count"] == 1
+    assert overview["video_count"] == 0
+    assert overview["upload_count"] == 1
+    assert overview["failed_count"] == 1
+    assert overview["last_upload_at"] is not None
+
+    # Deleting the only active upload drops action counts to zero while
+    # last_upload_at still reflects non-deleted processing/failed rows.
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{photo['id']}/delete"
+    ).status_code == 200
+    overview = client.get(f"/api/v1/admin/events/{event_id}").json()
+    assert overview["photo_count"] == 0
+    assert overview["video_count"] == 0
+    assert overview["upload_count"] == 0
+    assert overview["failed_count"] == 1
+    assert overview["last_upload_at"] is not None
+
+    # Event whose only upload is deleted has null last_upload_at.
+    lone = create_event_api(client, "Lone")
+    lone_upload = upload_file(
+        client, lone["id"], jpeg_bytes(), "only.jpg", nickname="Cy"
+    )
+    client.post(
+        f"/api/v1/admin/events/{lone['id']}/uploads/{lone_upload['id']}/delete"
+    )
+    lone_overview = client.get(f"/api/v1/admin/events/{lone['id']}").json()
+    assert lone_overview["upload_count"] == 0
+    assert lone_overview["photo_count"] == 0
+    assert lone_overview["last_upload_at"] is None
+
+
+def test_rate_limits_for_login_and_unlock(env):
+    client, settings = env
+    # Admin login: 5 requests per minute per IP, 6th is 429.
+    login_attempts = []
+    for index in range(6):
+        resp = client.post(
+            "/api/v1/admin/login", json={"password": "wrong-password"}
+        )
+        login_attempts.append(resp)
+    assert [r.status_code for r in login_attempts[:5]] == [401] * 5
+    assert login_attempts[5].status_code == 429
+    assert login_attempts[5].json()["error"]["code"] == "rate_limited"
+    assert client.post(
+        "/api/v1/admin/login", json={"password": "test-admin-password"}
+    ).status_code == 429
+
+    # Unlock: 10 requests per minute per IP, 11th is 429.
+    shared_app = create_app(settings)
+    login_client = TestClient(shared_app, client=("198.51.100.7", 5555))
+    login_client.post(
+        "/api/v1/admin/login", json={"password": "test-admin-password"}
+    )
+    event = create_event_api(login_client, "Locked", "secret-code")
+    event_id = event["id"]
+    guest = TestClient(shared_app, client=("198.51.100.8", 5555))
+    unlock_attempts = [
+        guest.post(
+            f"/api/v1/events/{event_id}/unlock",
+            json={"passcode": "nope"},
+        )
+        for _ in range(11)
+    ]
+    assert [r.status_code for r in unlock_attempts[:10]] == [401] * 10
+    assert unlock_attempts[10].status_code == 429
+    assert unlock_attempts[10].json()["error"]["code"] == "rate_limited"
+    assert guest.post(
+        f"/api/v1/events/{event_id}/unlock",
+        json={"passcode": "secret-code"},
+    ).status_code == 429
+
+    # A different source IP has its own bucket.
+    other_ip = TestClient(shared_app, client=("198.51.100.9", 5555))
+    assert other_ip.post(
+        f"/api/v1/events/{event_id}/unlock",
+        json={"passcode": "secret-code"},
+    ).status_code == 204
 
 
 def test_chunk_body_limit_blocks_before_reading_stream():

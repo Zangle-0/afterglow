@@ -109,7 +109,9 @@ class TaskWorker:
             if status in (STATUS_ACTIVE, "deleted"):
                 self.db.complete_task(int(task["id"]), upload_id)
                 return
-            message = result.get("error") or "publish_failed"
+            message = result.get("error") or "unknown"
+            if message not in pipeline.FAILURE_CODES:
+                message = "unknown"
             retried = self.db.record_task_failure(
                 int(task["id"]), upload_id, message
             )
@@ -130,7 +132,7 @@ class TaskWorker:
                 self.db.complete_task(int(task["id"]), upload_id)
                 return
             retried = self.db.record_task_failure(
-                int(task["id"]), upload_id, str(exc)[:500]
+                int(task["id"]), upload_id, "unknown"
             )
             if retried:
                 self.wake()

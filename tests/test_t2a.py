@@ -242,11 +242,19 @@ def test_upload_heic_publishes_only_transcoded_jpeg(env):
     published = (settings.data_dir / publish["path"]).read_bytes()
     assert published.startswith(b"\xff\xd8\xff")  # JPEG, not HEIC
 
-    # The HEIC original has no public/static route; guessed paths 404.
+    # The HEIC original has no public/static route; guessed paths never
+    # return the image bytes (v1.2 SPA fallback may return index.html).
     stored = settings.data_dir / row["stored_path"]
     rel = stored.relative_to(settings.data_dir).as_posix()
     for guess in (f"/data/{rel}", f"/{rel}"):
-        assert client.get(guess).status_code == 404
+        resp = client.get(guess)
+        assert resp.status_code == 404 or (
+            resp.status_code == 200
+            and resp.headers["content-type"].startswith("text/html")
+            and '<div id="root"></div>' in resp.text
+        )
+        assert resp.content != stored.read_bytes()
+        assert not resp.content.startswith(b"\xff\xd8\xff")
     # T2b opens the host-only original download endpoint.
     assert client.get(f"/media/{event_id}/{row['media_token']}/original").status_code == 200
 
@@ -299,7 +307,7 @@ def test_publish_failed_visible_to_host(env):
     failed = next(item for item in listing["uploads"] if item["id"] == row["id"])
     assert failed["status"] == "publish_failed"
     assert failed["original_filename"] == "IMG_0001.jpg"
-    assert failed["failure_reason"]
+    assert failed["failure_code"] in pipeline.FAILURE_CODES
 
 
 def test_large_image_processing_time(env, capsys):
