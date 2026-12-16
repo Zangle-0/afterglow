@@ -24,9 +24,15 @@ from fastapi.templating import Jinja2Templates
 
 import logging
 
-from . import pipeline, security, video
+from . import api, pipeline, security, video
 from .config import Settings, get_settings
-from .db import STATUS_ACTIVE, Database
+from .db import (
+    STATUS_ACTIVE,
+    UPLOAD_TASK_DONE,
+    UPLOAD_TASK_QUEUED,
+    Database,
+)
+from .tasks import TaskWorker
 from .uploads import UploadRejected, sanitize_label, store_upload
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -92,6 +98,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if base:
             return f"{base}/e/{event_id}"
         return str(request.base_url).rstrip("/") + f"/e/{event_id}"
+
+    worker = TaskWorker(db, settings.data_dir)
+    worker.start()
+    app.state.worker = worker
+    app.router.on_shutdown.append(worker.stop)
+    api.register_api_routes(app, db, settings, event_unlocked, worker)
 
     # -- health ------------------------------------------------------
 
@@ -268,7 +280,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         upload = db.get_upload(upload_id)
         if upload is None or upload["event_id"] != event_id:
             return HTMLResponse("Upload not found.", status_code=404)
-        pipeline.restore_upload(db, settings.data_dir, upload_id)
+        db.set_upload_status(upload_id, STATUS_ACTIVE)
+        worker.enqueue(upload_id, f"{upload.get('kind', 'photo')}_pipeline")
+        worker.wait_for_upload(upload_id)
+        return RedirectResponse(
+            url=f"/admin/events/{event_id}", status_code=303
+        )
+
+    @app.post("/admin/events/{event_id}/uploads/{upload_id}/retry")
+    def retry_upload(request: Request, event_id: str, upload_id: int):
+        if not settings.admin_configured:
+            return templates.TemplateResponse(
+                request, "admin_unconfigured.html", {}, status_code=503
+            )
+        gate = admin_gate(request)
+        if gate is not None:
+            return gate
+        upload = db.get_upload(upload_id)
+        if upload is None or upload["event_id"] != event_id:
+            return HTMLResponse("Upload not found.", status_code=404)
+        worker.enqueue(upload_id, f"{upload.get('kind', 'photo')}_pipeline")
         return RedirectResponse(
             url=f"/admin/events/{event_id}", status_code=303
         )
@@ -398,13 +429,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content_type=content_type,
             sha256=sha256,
             kind=kind,
-            task_state="done",
+            task_state=UPLOAD_TASK_QUEUED,
         )
-        # Publish synchronously: a guest's success means the photo is
-        # on the wall. A file that cannot be cleaned safely is kept
-        # but marked publish_failed for the host to see.
-        result = pipeline.process_upload(db, settings.data_dir, upload_id)
-        published = result["status"] == STATUS_ACTIVE
+        # Legacy page endpoint stays synchronous (frozen pre-T3
+        # contract) by waiting for the queued task to finish.
+        worker.enqueue(upload_id)
+        final = worker.wait_for_upload(upload_id)
+        published = (
+            final["status"] == STATUS_ACTIVE
+            and final["task_state"] == UPLOAD_TASK_DONE
+        )
         body = {
             "ok": True,
             "upload_id": upload_id,
@@ -412,6 +446,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "size_bytes": size,
             "content_type": content_type,
             "published": published,
+            "task_state": final["task_state"],
         }
         if not published:
             body["warning"] = (

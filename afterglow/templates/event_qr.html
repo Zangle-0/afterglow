@@ -45,7 +45,13 @@
       <form method="post" action="/admin/events/{{ event.id }}/uploads/{{ u.id }}/delete" style="display:inline">
         <button type="submit" class="secondary">Delete</button>
       </form>
-      {% else %}
+      {% endif %}
+      {% if u.task_state == "failed" %}
+      <form method="post" action="/admin/events/{{ event.id }}/uploads/{{ u.id }}/retry" style="display:inline">
+        <button type="submit" class="secondary">Retry</button>
+      </form>
+      {% endif %}
+      {% if u.status == "deleted" %}
       <form method="post" action="/admin/events/{{ event.id }}/uploads/{{ u.id }}/restore" style="display:inline">
         <button type="submit" class="secondary">Restore</button>
       </form>

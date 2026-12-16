@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import sqlite3
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -137,6 +139,21 @@ def upload_raw(
 
 def media_url(event_id: str, token: str, kind: str) -> str:
     return f"/media/{event_id}/{token}/{kind}"
+
+
+def jpeg_bytes(color=(20, 120, 200)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (320, 240), color).save(buffer, "JPEG", quality=90)
+    return buffer.getvalue()
+
+
+def wait_until(predicate, timeout: float = 30.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return False
 
 
 # -- step 2: data layer ----------------------------------------------
@@ -375,3 +392,142 @@ def test_transcode_failure_visible_to_host(env, tmp_path):
         assert "publish_failed" in page.text
     else:
         assert resp.status_code == 400
+
+
+# -- step 4: task queue ----------------------------------------------
+
+
+def test_failed_task_retries_twice_then_host_retry_recovers(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    broken = b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9"
+    resp = client.post(
+        f"/e/{event_id}/upload",
+        files={"file": ("broken.jpg", broken, "image/jpeg")},
+        data={"nickname": "Alex"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["published"] is False
+    assert body["task_state"] == "failed"
+    db = Database(settings.db_path)
+    row = db.get_upload(body["upload_id"])
+    tasks = db.list_tasks(row["id"])
+    assert len(tasks) == 1
+    assert tasks[0]["state"] == "failed"
+    assert tasks[0]["attempts"] == 3  # initial try + 2 retries
+    assert row["status"] == "publish_failed"
+
+    page = client.get(f"/admin/events/{event_id}")
+    assert "publish_failed" in page.text
+    assert "task: failed" in page.text
+    assert f"/uploads/{row['id']}/retry" in page.text
+
+    # Host can retry manually after fixing the original bytes.
+    original = settings.data_dir / row["stored_path"]
+    original.write_bytes(jpeg_bytes())
+    retry = client.post(
+        f"/admin/events/{event_id}/uploads/{row['id']}/retry",
+        follow_redirects=False,
+    )
+    assert retry.status_code == 303
+    assert wait_until(
+        lambda: db.get_upload(row["id"])["task_state"] == "done", timeout=15
+    )
+    row = db.get_upload(row["id"])
+    assert row["status"] == "active"
+    assert client.get(media_url(event_id, row["media_token"], "thumb")).status_code == 200
+
+
+def test_upload_status_endpoint_shape_and_errors(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    other_event = create_event(client, name="Other")
+    resp = client.post(
+        f"/e/{event_id}/upload",
+        files={"file": ("a.jpg", jpeg_bytes(), "image/jpeg")},
+        data={"nickname": "Alex"},
+    )
+    upload_id = resp.json()["upload_id"]
+    status = client.get(f"/api/v1/events/{event_id}/uploads/{upload_id}/status")
+    assert status.status_code == 200
+    assert status.json() == {
+        "upload_id": upload_id,
+        "task_state": "done",
+        "status": "active",
+    }
+    wrong = client.get(f"/api/v1/events/{other_event}/uploads/{upload_id}/status")
+    assert wrong.status_code == 404
+    assert wrong.json()["error"]["code"] == "not_found"
+    missing = client.get(f"/api/v1/events/{event_id}/uploads/99999/status")
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "not_found"
+
+
+def test_restart_resumes_running_task_to_completion(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    settings = Settings()
+    db = Database(settings.db_path)
+    event = db.create_event("ev1", "Resume", None)
+    stored = data_dir / "events" / event["id"] / "uploads" / "Alex" / "a.jpg"
+    stored.parent.mkdir(parents=True)
+    payload = jpeg_bytes()
+    stored.write_bytes(payload)
+    upload_id = db.add_upload(
+        event_id=event["id"],
+        uploader_label="Alex",
+        original_filename="a.jpg",
+        stored_path=stored.relative_to(data_dir).as_posix(),
+        size_bytes=len(payload),
+        content_type="image/jpeg",
+        sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    task_id = db.create_task(upload_id, "photo_pipeline")
+    claimed = db.claim_next_task()
+    assert claimed["id"] == task_id and claimed["state"] == TASK_RUNNING
+
+    # New app on the same data dir = process restart.
+    client = TestClient(create_app(settings))
+    assert wait_until(
+        lambda: db.get_upload(upload_id)["task_state"] == "done", timeout=20
+    )
+    row = db.get_upload(upload_id)
+    assert row["status"] == "active"
+    task = db.get_task(task_id)
+    assert task["state"] == "done"
+    assert db.get_variant(upload_id, "thumb") is not None
+
+
+def test_media_still_available_while_task_queued_returns_404(env):
+    # Queued/processing uploads have no media yet; once done, variants resolve.
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    db = Database(settings.db_path)
+    event = db.get_event(event_id)
+    stored = settings.data_dir / "events" / event_id / "uploads" / "Alex" / "slow.jpg"
+    stored.parent.mkdir(parents=True)
+    payload = jpeg_bytes()
+    stored.write_bytes(payload)
+    upload_id = db.add_upload(
+        event_id=event["id"],
+        uploader_label="Alex",
+        original_filename="slow.jpg",
+        stored_path=stored.relative_to(settings.data_dir).as_posix(),
+        size_bytes=len(payload),
+        content_type="image/jpeg",
+        sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    row = db.get_upload(upload_id)
+    assert client.get(media_url(event_id, row["media_token"], "thumb")).status_code == 404
+    db.create_task(upload_id, "photo_pipeline")
+    # The app worker owns the queue and will pick the task up.
+    client.app.state.worker.wake()
+    assert wait_until(
+        lambda: db.get_upload(upload_id)["task_state"] == "done", timeout=20
+    )
+    assert client.get(media_url(event_id, row["media_token"], "thumb")).status_code == 200
