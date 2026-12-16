@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .db import (
     SESSION_ABORTED,
-    SESSION_COMPLETE,
+    SESSION_EXPIRED,
     SESSION_OPEN,
     Database,
 )
@@ -120,7 +120,7 @@ def session_expired(session: dict, now: datetime | None = None) -> bool:
 
 
 def expire_session(db: Database, data_dir: Path, session: dict) -> None:
-    db.set_session_state(session["id"], SESSION_ABORTED)
+    db.set_session_state(session["id"], SESSION_EXPIRED)
     cleanup_partial(data_dir, session["event_id"], session["id"])
 
 
@@ -137,14 +137,14 @@ def abort_event_sessions(db: Database, data_dir: Path, event_id: str) -> int:
 def sweep_expired_sessions(
     db: Database, data_dir: Path, now: datetime | None = None
 ) -> dict:
-    """Abort expired open sessions and remove orphan partial dirs."""
+    """Expire timed-out open sessions and remove orphan partial dirs."""
     current = now or utc_now()
-    aborted_ids: list[str] = []
+    expired_ids: list[str] = []
     for session in db.list_sessions(state=SESSION_OPEN):
         if session_expired(session, current):
-            db.set_session_state(session["id"], SESSION_ABORTED)
+            db.set_session_state(session["id"], SESSION_EXPIRED)
             cleanup_partial(data_dir, session["event_id"], session["id"])
-            aborted_ids.append(session["id"])
+            expired_ids.append(session["id"])
 
     # Remove partial directories that no longer belong to an open session
     # (for example leftovers after a crash between assemble and cleanup).
@@ -163,7 +163,7 @@ def sweep_expired_sessions(
                     partial_root.rmdir()
             except OSError:
                 pass
-    return {"aborted": len(aborted_ids), "session_ids": aborted_ids}
+    return {"expired": len(expired_ids), "session_ids": expired_ids}
 
 
 def new_expiry(now: datetime | None = None) -> str:
@@ -171,5 +171,5 @@ def new_expiry(now: datetime | None = None) -> str:
     return iso_utc(current + timedelta(hours=SESSION_TTL_HOURS))
 
 
-def mark_complete(db: Database, session_id: str) -> None:
-    db.set_session_state(session_id, SESSION_COMPLETE)
+def mark_complete(db: Database, session_id: str, upload_id: int) -> None:
+    db.complete_upload_session(session_id, upload_id)

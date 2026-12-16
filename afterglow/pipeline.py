@@ -377,7 +377,7 @@ def _process_video(
         status=db_module.STATUS_ACTIVE,
         width=preview_width,
         height=preview_height,
-        taken_at=None,
+        taken_at=info.get("taken_at"),
         pipeline_version=PIPELINE_VERSION,
     )
     log.info(

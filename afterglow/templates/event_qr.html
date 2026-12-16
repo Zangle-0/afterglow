@@ -2,6 +2,13 @@
 {% block title %}{{ event.name }} — QR code{% endblock %}
 {% block body %}
 <h1>{{ event.name }}</h1>
+{% if ffmpeg_missing %}
+<div class="card">
+  <p><strong>Warning: ffmpeg/ffprobe are not available on this server.</strong>
+     Photo uploads still work, but video uploads and previews are disabled
+     until ffmpeg is installed and the server is restarted.</p>
+</div>
+{% endif %}
 <p>{{ upload_count }} photo(s) collected so far.
    Uploads are currently <strong>{{ "open" if event.upload_open else "closed" }}</strong>.</p>
 

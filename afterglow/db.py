@@ -17,7 +17,8 @@ Schema history:
   Restart recovery resets leftover running tasks to queued.
 
 Upload status values:
-- "active": published (or not yet processed); media may be served.
+- "processing": accepted and queued/being processed, not published yet.
+- "active": published; media may be served.
 - "publish_failed": the file was accepted but the publish pipeline
   could not produce safe variants; nothing is served for it and the
   host sees the failure on the event page.
@@ -95,6 +96,7 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
     received_bytes INTEGER NOT NULL DEFAULT 0,
     chunk_size     INTEGER NOT NULL,
     state          TEXT NOT NULL DEFAULT 'open',
+    upload_id      INTEGER,
     created_at     TEXT NOT NULL,
     expires_at     TEXT NOT NULL
 );
@@ -123,6 +125,7 @@ _T2B_UPLOAD_COLUMNS = {
     "task_state": "TEXT NOT NULL DEFAULT 'done'",
 }
 
+STATUS_PROCESSING = "processing"
 STATUS_ACTIVE = "active"
 STATUS_DELETED = "deleted"
 STATUS_PUBLISH_FAILED = "publish_failed"
@@ -138,8 +141,9 @@ UPLOAD_TASK_DONE = "done"
 UPLOAD_TASK_FAILED = "failed"
 
 SESSION_OPEN = "open"
-SESSION_COMPLETE = "complete"
+SESSION_COMPLETED = "completed"
 SESSION_ABORTED = "aborted"
+SESSION_EXPIRED = "expired"
 
 # Maximum automatic attempts for a task: 1 initial run + 2 retries.
 MAX_TASK_ATTEMPTS = 3
@@ -198,6 +202,20 @@ class Database:
                 conn.execute(
                     f"ALTER TABLE uploads ADD COLUMN {column} {definition}"
                 )
+        # T2b follow-up: upload_sessions records the upload created by
+        # complete so repeated complete calls can return the same Upload.
+        session_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(upload_sessions)").fetchall()
+        }
+        if "upload_id" not in session_columns:
+            conn.execute(
+                "ALTER TABLE upload_sessions ADD COLUMN upload_id INTEGER"
+            )
+        conn.execute(
+            "UPDATE upload_sessions SET state = ? WHERE state = 'complete'",
+            (SESSION_COMPLETED,),
+        )
         # After the columns exist (fresh and migrated databases alike).
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_uploads_token"
@@ -281,6 +299,7 @@ class Database:
         sha256: str | None = None,
         kind: str = "photo",
         task_state: str = UPLOAD_TASK_QUEUED,
+        status: str = STATUS_ACTIVE,
     ) -> int:
         with self._connect() as conn:
             cur = conn.execute(
@@ -297,7 +316,7 @@ class Database:
                     content_type,
                     utc_now_iso(),
                     sha256,
-                    STATUS_ACTIVE,
+                    status,
                     new_media_token(),
                     kind,
                     task_state,
@@ -542,6 +561,14 @@ class Database:
             conn.execute(
                 "UPDATE upload_sessions SET state = ? WHERE id = ?",
                 (state, session_id),
+            )
+
+    def complete_upload_session(self, session_id: str, upload_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE upload_sessions SET state = ?, upload_id = ?"
+                " WHERE id = ?",
+                (SESSION_COMPLETED, upload_id, session_id),
             )
 
     def list_sessions(self, *, event_id: str | None = None, state: str | None = None) -> list[dict]:

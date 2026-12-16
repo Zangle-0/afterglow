@@ -44,8 +44,8 @@ function sessionKey(file) {
 
 function apiMessage(data, status) {
   if (data && data.error) {
-    if (data.error.code === 'chunks_missing' && data.error.missing) {
-      return `Missing chunks: ${data.error.missing.join(', ')}`;
+    if (data.error.code === 'chunks_missing' && data.error.missing_chunks) {
+      return `Missing chunks: ${data.error.missing_chunks.join(', ')}`;
     }
     return data.error.message || data.error.code;
   }
@@ -135,7 +135,7 @@ async function completeSession(sessionId) {
   const err = new Error(apiMessage(data, res.status));
   err.status = res.status;
   err.code = data && data.error ? data.error.code : null;
-  err.missing = data && data.error ? data.error.missing : null;
+  err.missing = data && data.error ? data.error.missing_chunks : null;
   throw err;
 }
 

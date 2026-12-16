@@ -89,7 +89,9 @@ What works today:
 - Docker image build is still unverified on a Docker host; the
   current Dockerfile does not yet bundle ffmpeg/ffprobe (tracked for
   T5). Running locally requires `ffmpeg` and `ffprobe` on `PATH`;
-  `/healthz` returns 503 `ffmpeg_unavailable` if they are missing.
+  `/healthz` reports `"ffmpeg": false` when they are missing, photo
+  uploads keep working, and video init/complete return 503
+  `ffmpeg_unavailable`.
 - Single shared admin password; keep the admin surface on your LAN
   or behind your own reverse proxy/TLS.
 
@@ -106,9 +108,9 @@ docker compose up -d
 Then open `http://<your-host>:8000/`, log in with the admin
 password, create an event, and show guests the QR code.
 
-Health check: `GET /healthz` returns `{"status": "ok"}` when ffmpeg
-and ffprobe are available (503 with `{"status": "error", "error":
-"ffmpeg_unavailable"}` otherwise).
+Health check: `GET /healthz` returns 200 with
+`{"status": "ok", "ffmpeg": <bool>}` (the boolean reflects whether
+ffmpeg and ffprobe are available; the app still starts without them).
 
 ## Configuration
 

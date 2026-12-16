@@ -15,7 +15,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
-PREVIEW_HEIGHT = 720
+# Contract v1.1 scale: fit box by direction, never upscale, even dims.
+SCALE = (
+    "scale=w='if(gt(iw,ih),min(1280,iw),min(720,iw))'"
+    ":h='if(gt(iw,ih),min(720,ih),min(1280,ih))'"
+    ":force_original_aspect_ratio=decrease:force_divisible_by=2"
+)
 PREVIEW_CRF = 23
 PREVIEW_PRESET = "medium"
 POSTER_SECOND = 1
@@ -53,7 +58,9 @@ def probe_video(path: Path) -> dict:
             "-v",
             "error",
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name,width,height",
+            "format=duration:format_tags=creation_time"
+            ":stream=codec_type,codec_name,width,height"
+            ":stream_tags=creation_time",
             "-of",
             "json",
             str(path),
@@ -82,8 +89,24 @@ def probe_video(path: Path) -> dict:
         duration_s = float(duration_raw) if duration_raw is not None else None
     except (TypeError, ValueError):
         duration_s = None
+
+    def _creation_time(tags: dict | None) -> str | None:
+        for key, value in (tags or {}).items():
+            if key.lower() == "creation_time" and value:
+                text = str(value).strip()
+                if text:
+                    return text
+        return None
+
+    taken_at = _creation_time((payload.get("format") or {}).get("tags"))
+    if taken_at is None:
+        for stream in video_streams:
+            taken_at = _creation_time(stream.get("tags"))
+            if taken_at is not None:
+                break
     return {
         "duration_s": duration_s,
+        "taken_at": taken_at,
         "width": int(width),
         "height": int(height),
         "video_codec": video_stream.get("codec_name") or "",
@@ -101,7 +124,7 @@ def validate_video_file(path: Path) -> dict:
 
 
 def transcode_preview(src: Path, dst: Path) -> dict:
-    """Transcode to 720p H.264 with all metadata stripped."""
+    """Transcode to an H.264 fit-box preview with all metadata stripped."""
     if missing_media_tools():
         raise VideoError("ffmpeg/ffprobe not available")
     info = probe_video(src)
@@ -115,7 +138,7 @@ def transcode_preview(src: Path, dst: Path) -> dict:
         "-map_metadata",
         "-1",
         "-vf",
-        f"scale=-2:{PREVIEW_HEIGHT}",
+        SCALE,
         "-c:v",
         "libx264",
         "-crf",
@@ -137,8 +160,16 @@ def transcode_preview(src: Path, dst: Path) -> dict:
 
 
 def extract_poster(preview: Path, dst: Path) -> None:
-    """Extract the frame at 1s (falling back to 0s for very short clips)."""
-    for second in (POSTER_SECOND, 0):
+    """Extract the frame at 1s, or the midpoint for clips under 1 second."""
+    duration_s = probe_video(preview).get("duration_s")
+    if duration_s is not None and 0 < duration_s < POSTER_SECOND:
+        candidates = [duration_s / 2]
+    else:
+        candidates = [POSTER_SECOND]
+        if duration_s is not None and duration_s <= POSTER_SECOND + 0.05:
+            # Exactly-at-end clips may have no frame at 1.000s.
+            candidates.append(duration_s / 2)
+    for timestamp in candidates:
         result = _run(
             [
                 "ffmpeg",
@@ -146,7 +177,7 @@ def extract_poster(preview: Path, dst: Path) -> None:
                 "-v",
                 "error",
                 "-ss",
-                str(second),
+                f"{timestamp:.3f}",
                 "-i",
                 str(preview),
                 "-frames:v",
@@ -155,6 +186,10 @@ def extract_poster(preview: Path, dst: Path) -> None:
             ],
             timeout=120,
         )
-        if result.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
+        if (
+            result.returncode == 0
+            and dst.is_file()
+            and dst.stat().st_size > 0
+        ):
             return
     raise VideoError("poster frame extraction failed")

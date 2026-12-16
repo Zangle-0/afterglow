@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import io
 from pathlib import Path
+from urllib.parse import quote
 
 import qrcode
 from fastapi import FastAPI, File, Form, Request, UploadFile
@@ -28,7 +29,10 @@ from . import api, pipeline, security, sessions, video
 from .config import Settings, get_settings
 from .db import (
     STATUS_ACTIVE,
+    STATUS_DELETED,
+    STATUS_PROCESSING,
     UPLOAD_TASK_DONE,
+    UPLOAD_TASK_FAILED,
     UPLOAD_TASK_QUEUED,
     Database,
 )
@@ -46,6 +50,27 @@ def _qr_data_uri(url: str) -> str:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _safe_download_name(raw: str, fallback: str) -> str:
+    name = (raw or "").replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = "".join(
+        ch for ch in name if ch.isprintable() and ch not in '"\\;'
+    ).strip()
+    if cleaned:
+        return cleaned
+    return fallback or "original"
+
+
+def _content_disposition(filename: str) -> str:
+    quoted = quote(filename, safe="")
+    ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip()
+    if not ascii_name:
+        ascii_name = "download"
+    return (
+        f'attachment; filename="{ascii_name}"; '
+        f"filename*=UTF-8''{quoted}"
+    )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -104,23 +129,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     worker.start()
     app.state.worker = worker
     app.router.on_shutdown.append(worker.stop)
-    api.register_api_routes(app, db, settings, event_unlocked, worker)
+    api.register_api_routes(
+        app, db, settings, event_unlocked, is_admin, worker
+    )
 
     # -- health ------------------------------------------------------
 
     @app.get("/healthz")
     def healthz():
-        missing = video.missing_media_tools()
-        if missing:
-            return JSONResponse(
-                {
-                    "status": "error",
-                    "error": "ffmpeg_unavailable",
-                    "missing": missing,
-                },
-                status_code=503,
-            )
-        return {"status": "ok"}
+        return {
+            "status": "ok",
+            "ffmpeg": not video.missing_media_tools(),
+        }
 
     # -- admin -------------------------------------------------------
 
@@ -232,6 +252,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "lan_qr": _qr_data_uri(lan_url),
                 "public_url": public_url,
                 "public_qr": _qr_data_uri(public_url) if public_url else "",
+                "ffmpeg_missing": bool(video.missing_media_tools()),
             },
         )
 
@@ -303,6 +324,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         upload = db.get_upload(upload_id)
         if upload is None or upload["event_id"] != event_id:
             return HTMLResponse("Upload not found.", status_code=404)
+        if not (
+            upload.get("task_state") == UPLOAD_TASK_FAILED
+            or upload["status"] == "publish_failed"
+        ):
+            return RedirectResponse(
+                url=f"/admin/events/{event_id}", status_code=303
+            )
+        db.set_upload_status(upload_id, STATUS_PROCESSING)
         worker.enqueue(upload_id, f"{upload.get('kind', 'photo')}_pipeline")
         return RedirectResponse(
             url=f"/admin/events/{event_id}", status_code=303
@@ -327,17 +356,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if event is None:
                 return JSONResponse({"detail": "Not found."}, status_code=404)
             upload = db.get_upload_by_token(event_id, media_token)
-            if upload is None or upload["status"] != STATUS_ACTIVE:
+            if upload is None or upload["status"] == STATUS_DELETED:
                 return JSONResponse({"detail": "Not found."}, status_code=404)
             path = settings.data_dir / upload["stored_path"]
             if not path.is_file():
                 return JSONResponse({"detail": "Not found."}, status_code=404)
+            filename = _safe_download_name(
+                upload["original_filename"], path.name
+            )
             return FileResponse(
                 path,
                 media_type=upload["content_type"] or "application/octet-stream",
                 headers={
                     "Cache-Control": "private",
                     "X-Content-Type-Options": "nosniff",
+                    "Content-Disposition": _content_disposition(filename),
                 },
             )
         if kind not in pipeline.VARIANT_KINDS:
@@ -456,6 +489,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sha256=sha256,
             kind="video" if kind == "video" else "photo",
             task_state=UPLOAD_TASK_QUEUED,
+            status=STATUS_PROCESSING,
         )
         # Legacy page endpoint stays synchronous (frozen pre-T3
         # contract) by waiting for the queued task to finish.
