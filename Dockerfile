@@ -7,6 +7,12 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# ffmpeg/ffprobe power the video pipeline (720p preview, poster,
+# metadata strip). The slim base image ships neither.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY pyproject.toml README.md ./
 COPY afterglow ./afterglow
 COPY third-party ./third-party
