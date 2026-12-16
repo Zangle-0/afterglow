@@ -4,8 +4,10 @@ import {
   guestGetEvent,
   guestGetGallerySince,
   guestUnlock,
+  healthz,
 } from "../api.js";
 import Brand from "../components/Brand.jsx";
+import HealthBanner from "../components/HealthBanner.jsx";
 import Lightbox from "../components/Lightbox.jsx";
 import UploadPanel from "../components/UploadPanel.jsx";
 import { IconImage, IconLink, IconLock, IconPlay, IconRetry, IconScreen, IconShield, IconVideo } from "../icons.jsx";
@@ -83,6 +85,8 @@ export default function GuestPage({ eventId }) {
   const [filterUploader, setFilterUploader] = useState("all");
   const [uploaderSearch, setUploaderSearch] = useState("");
   const [lightboxIndex, setLightboxIndex] = useState(null);
+  const [health, setHealth] = useState(null);
+  const [pendingLocateId, setPendingLocateId] = useState(null);
 
   const mountedRef = useRef(true);
   const maxIdRef = useRef(0);
@@ -189,6 +193,43 @@ export default function GuestPage({ eventId }) {
     loadEvent();
   }, [loadEvent]);
 
+  useEffect(() => {
+    let cancelled = false;
+    healthz()
+      .then((data) => {
+        if (!cancelled) setHealth(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pendingLocateId == null || galleryState !== "ready") return;
+    const target = document.querySelector(
+      `[data-upload-id="${pendingLocateId}"]`
+    );
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    setNewIds((previous) => {
+      if (previous.has(pendingLocateId)) return previous;
+      const next = new Set(previous);
+      next.add(pendingLocateId);
+      return next;
+    });
+    const timer = setTimeout(() => {
+      setNewIds((previous) => {
+        if (!previous.has(pendingLocateId)) return previous;
+        const next = new Set(previous);
+        next.delete(pendingLocateId);
+        return next;
+      });
+    }, 4500);
+    flashTimersRef.current.set(pendingLocateId, timer);
+    setPendingLocateId(null);
+  }, [galleryState, gallery, pendingLocateId]);
+
   const refreshInfoQuietly = useCallback(async () => {
     try {
       const data = await guestGetEvent(eventId);
@@ -235,7 +276,7 @@ export default function GuestPage({ eventId }) {
         const next = { ...previous };
         for (const row of sortedNew) {
           const name = row.uploader_label || "guest";
-          if (!(name in next)) next[name] = 1;
+          next[name] = (next[name] || 0) + 1;
         }
         return next;
       });
@@ -330,7 +371,8 @@ export default function GuestPage({ eventId }) {
 
   const handleCopyShareLink = async () => {
     try {
-      await copyText(window.location.href);
+      const activityUrl = `${window.location.origin}/e/${encodeURIComponent(eventId)}`;
+      await copyText(activityUrl);
       showToast(
         info && info.requires_passcode
           ? "活动链接已复制（口令请单独告知朋友）"
@@ -538,17 +580,19 @@ export default function GuestPage({ eventId }) {
       </header>
 
       <main className="wrap guest-content">
+        <HealthBanner health={health} />
         <UploadPanel
           eventId={eventId}
           uploadOpen={info.upload_open}
           onUploaded={() => {
             if (galleryState === "ready") pollNew();
           }}
-          onViewMine={(label) => {
+          onViewMine={(label, uploadId) => {
             setFilterType("all");
             setUploaderSearch("");
             setLightboxIndex(null);
             setFilterUploader(label);
+            setPendingLocateId(uploadId || null);
             loadGallery(label);
             scrollToId("gallery");
           }}
@@ -670,6 +714,7 @@ export default function GuestPage({ eventId }) {
                 return (
                   <article
                     key={upload.id}
+                    data-upload-id={upload.id}
                     className={`card ${isNew ? "newflash" : ""}`}
                     tabIndex={0}
                     role="button"

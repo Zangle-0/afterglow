@@ -142,7 +142,13 @@ export default function UploadPanel({
             const pct = Math.round(fraction * 100);
             updateItem(id, { progress: pct });
           },
-          onNotice: (message) => updateItem(id, { detail: message }),
+          onNotice: (message) =>
+            updateItem(
+              id,
+              message.includes("已重新开始")
+                ? { detail: message, restarted: true }
+                : { detail: message }
+            ),
         });
         if (!mountedRef.current) return;
         const current = itemsRef.current.find((entry) => entry.id === id) || item;
@@ -283,7 +289,7 @@ export default function UploadPanel({
 
   function openMine(item) {
     const target = item.uploaderLabel || item.nickname.trim() || "guest";
-    callbacksRef.current.onViewMine?.(target);
+    callbacksRef.current.onViewMine?.(target, item.uploadId || null);
   }
 
   if (!uploadOpen) {
@@ -433,6 +439,9 @@ export default function UploadPanel({
                 <div className="qn">
                   <span className="qname">{item.name}</span>
                   <em>{PHOTO_EXT.test(item.name) ? "HEIC" : item.kind === "video" ? "视频" : formatBytes(item.size)}</em>
+                  {item.restarted ? (
+                    <span className="restart-badge">已重新开始</span>
+                  ) : null}
                 </div>
                 <div className="bar" aria-hidden="true">
                   <i style={{ width: `${item.status === "done" || item.status === "processing" ? 100 : item.progress}%` }} />

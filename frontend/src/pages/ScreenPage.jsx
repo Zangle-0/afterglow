@@ -24,7 +24,6 @@ import {
   IconPlay,
   IconPrev,
   IconRetry,
-  IconShield,
 } from "../icons.jsx";
 
 const PHOTO_MS = 6000;
@@ -316,7 +315,7 @@ export default function ScreenPage({ eventId }) {
             口令保护 · 大屏等待解锁
           </span>
           <h1>{info?.name || "活动"}</h1>
-          <p>请先扫码解锁</p>
+          <p className="waiting-big serif">请先扫码解锁</p>
           <div className="waiting-qrs">
             <div className="qrcard large">
               <QrCode value={lanUrl} size={240} label="局域网解锁二维码" />
@@ -383,7 +382,9 @@ export default function ScreenPage({ eventId }) {
 
   return (
     <div
-      className={`screen-page ${uiHidden ? "ui-hidden" : ""}`}
+      className={`screen-page ${uiHidden ? "ui-hidden" : ""} ${
+        isFullscreen ? "is-fullscreen" : ""
+      }`}
       aria-label="大屏轮播"
       onClick={() => {
         if (uiHidden) setUiHidden(false);
@@ -453,7 +454,7 @@ export default function ScreenPage({ eventId }) {
         ) : null}
       </div>
 
-      <div className={`screen-shade ${uiHidden ? "hidden" : ""}`} aria-hidden="true" />
+      <div className="screen-shade" aria-hidden="true" />
 
       {!hasSlide ? (
         <div className="waiting-center">
@@ -465,7 +466,8 @@ export default function ScreenPage({ eventId }) {
             等待第一张照片
           </span>
           <h1>{info?.name}</h1>
-          <p>扫码上传第一张照片，一起点亮今晚的大屏</p>
+          <p className="waiting-big serif">扫码上传第一张照片</p>
+          <p className="waiting-sub">扫码上传照片或视频，一起点亮今晚的大屏</p>
           <div className="waiting-qrs">
             <div className="qrcard large">
               <QrCode value={lanUrl} size={240} label="局域网扫码上传二维码" />
@@ -511,10 +513,6 @@ export default function ScreenPage({ eventId }) {
             <b>{uploader}</b>
             <span>{formatShortTime(displayTime(upload), true)} 上传</span>
           </div>
-          <span className="screen-priv">
-            <IconShield width="13" height="13" />
-            元数据已剥离
-          </span>
         </div>
       ) : null}
 

@@ -13,6 +13,7 @@ import {
   healthz,
 } from "../api.js";
 import Brand from "../components/Brand.jsx";
+import HealthBanner from "../components/HealthBanner.jsx";
 import QrCode from "../components/QrCode.jsx";
 import { useToast } from "../components/Toast.jsx";
 import {
@@ -100,25 +101,6 @@ function SetupRequired() {
           <code>.env.example</code> 设置一个足够长的随机口令并重启服务；宾客上传页不受影响。
         </p>
       </div>
-    </div>
-  );
-}
-
-function HealthBanner({ health }) {
-  if (!health) return null;
-  if (health.ffmpeg !== false && health.libx264 !== false) return null;
-  let text;
-  if (health.ffmpeg === false && health.libx264 === false) {
-    text = "服务器缺少 ffmpeg 或 libx264 编码器：视频上传与预览暂不可用，照片上传与画廊正常。";
-  } else if (health.ffmpeg === false) {
-    text = "服务器缺少 ffmpeg / ffprobe：视频上传与预览暂不可用，照片上传与画廊正常。";
-  } else {
-    text = "服务器缺少 libx264 编码器：视频上传与预览暂不可用，照片上传与画廊正常。";
-  }
-  return (
-    <div className="warning-banner" role="status">
-      <strong>视频功能降级</strong>
-      <span>{text}</span>
     </div>
   );
 }
@@ -1178,6 +1160,21 @@ export default function AdminPage({ eventId = null }) {
           <Link to="/admin" className="brand-link" aria-label="返回活动列表">
             <Brand tag="主持人后台" />
           </Link>
+          <nav className="admin-nav" aria-label="主持台导航">
+            <Link
+              to="/admin"
+              className={`nav-item ${eventId ? "" : "active"}`}
+            >
+              活动
+            </Link>
+            <span
+              className="nav-item disabled"
+              title="留言墙将在 T4 开放"
+            >
+              留言墙
+              <em>T4</em>
+            </span>
+          </nav>
           <div className="admin-top-actions">
             {eventId ? (
               <Link to="/admin" className="btn btn-ghost btn-small">
