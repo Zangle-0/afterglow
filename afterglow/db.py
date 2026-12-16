@@ -408,6 +408,115 @@ class Database:
                 (duration_s, video_codec, upload_id),
             )
 
+    def finalize_upload_pipeline(
+        self,
+        upload_id: int,
+        *,
+        sha256: str | None,
+        status: str,
+        width: int | None,
+        height: int | None,
+        taken_at: str | None,
+        pipeline_version: int | None,
+        variants: list[tuple[str, str, str, int | None, int | None, int]] = (),
+        duration_s: float | None = None,
+        video_codec: str | None = None,
+        update_video_meta: bool = False,
+    ) -> bool:
+        """Atomically publish a pipeline result only if not deleted meanwhile.
+
+        The status check, upload update and variant registrations happen
+        in one write transaction so a concurrent host delete cannot be
+        overwritten by a finishing worker.
+        """
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status FROM uploads WHERE id = ?", (upload_id,)
+            ).fetchone()
+            if row is None or row["status"] == STATUS_DELETED:
+                return False
+            if update_video_meta:
+                conn.execute(
+                    "UPDATE uploads SET sha256 = ?, status = ?, width = ?,"
+                    " height = ?, taken_at = ?, pipeline_version = ?,"
+                    " duration_s = ?, video_codec = ? WHERE id = ?",
+                    (
+                        sha256,
+                        status,
+                        width,
+                        height,
+                        taken_at,
+                        pipeline_version,
+                        duration_s,
+                        video_codec,
+                        upload_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    "UPDATE uploads SET sha256 = ?, status = ?, width = ?,"
+                    " height = ?, taken_at = ?, pipeline_version = ?"
+                    " WHERE id = ?",
+                    (
+                        sha256,
+                        status,
+                        width,
+                        height,
+                        taken_at,
+                        pipeline_version,
+                        upload_id,
+                    ),
+                )
+            for kind, path, variant_sha, v_width, v_height, size_bytes in variants:
+                conn.execute(
+                    "INSERT INTO variants (upload_id, kind, path, sha256,"
+                    " width, height, bytes) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT(upload_id, kind) DO UPDATE SET"
+                    " path = excluded.path, sha256 = excluded.sha256,"
+                    " width = excluded.width, height = excluded.height,"
+                    " bytes = excluded.bytes",
+                    (
+                        upload_id,
+                        kind,
+                        path,
+                        variant_sha,
+                        v_width,
+                        v_height,
+                        size_bytes,
+                    ),
+                )
+            return True
+
+    def fail_upload_pipeline(
+        self,
+        upload_id: int,
+        *,
+        sha256: str | None,
+        width: int | None,
+        height: int | None,
+        taken_at: str | None,
+        pipeline_version: int | None,
+    ) -> bool:
+        """Mark publish_failed unless the host deleted the upload meanwhile."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE uploads SET sha256 = ?, status = ?, width = ?,"
+                " height = ?, taken_at = ?, pipeline_version = ?"
+                " WHERE id = ? AND status != ?",
+                (
+                    sha256,
+                    STATUS_PUBLISH_FAILED,
+                    width,
+                    height,
+                    taken_at,
+                    pipeline_version,
+                    upload_id,
+                    STATUS_DELETED,
+                ),
+            )
+            return cursor.rowcount > 0
+
     # -- task queue --------------------------------------------------
 
     def create_task(self, upload_id: int, task_type: str) -> int:
@@ -493,8 +602,9 @@ class Database:
                     (TASK_QUEUED, error, now, task_id),
                 )
                 conn.execute(
-                    "UPDATE uploads SET task_state = ?, status = ? WHERE id = ?",
-                    (UPLOAD_TASK_QUEUED, STATUS_PROCESSING, upload_id),
+                    "UPDATE uploads SET task_state = ?, status = ?"
+                    " WHERE id = ? AND status != ?",
+                    (UPLOAD_TASK_QUEUED, STATUS_PROCESSING, upload_id, STATUS_DELETED),
                 )
                 return True
             conn.execute(
@@ -503,10 +613,27 @@ class Database:
                 (TASK_FAILED, error, now, task_id),
             )
             conn.execute(
-                "UPDATE uploads SET task_state = ?, status = ? WHERE id = ?",
-                (UPLOAD_TASK_FAILED, STATUS_PUBLISH_FAILED, upload_id),
+                "UPDATE uploads SET task_state = ?, status = ?"
+                " WHERE id = ? AND status != ?",
+                (
+                    UPLOAD_TASK_FAILED,
+                    STATUS_PUBLISH_FAILED,
+                    upload_id,
+                    STATUS_DELETED,
+                ),
             )
             return False
+
+    def cancel_queued_tasks(self, upload_id: int, reason: str) -> int:
+        """Close queued tasks for an upload that has been deleted."""
+        now = utc_now_iso()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE tasks SET state = ?, last_error = ?, updated_at = ?"
+                " WHERE upload_id = ? AND state = ?",
+                (TASK_DONE, reason, now, upload_id, TASK_QUEUED),
+            )
+            return cursor.rowcount
 
     # -- resumable upload sessions -----------------------------------
 

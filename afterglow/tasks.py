@@ -123,6 +123,10 @@ class TaskWorker:
                 self.wake()
         except Exception as exc:
             log.exception("task %s failed", task.get("id"))
+            current = self.db.get_upload(upload_id)
+            if current is not None and current["status"] == "deleted":
+                self.db.complete_task(int(task["id"]), upload_id)
+                return
             retried = self.db.record_task_failure(
                 int(task["id"]), upload_id, str(exc)[:500]
             )

@@ -35,6 +35,7 @@ import hashlib
 import io
 import logging
 import os
+import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -87,6 +88,30 @@ def _write_atomic(path: Path, data: bytes) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _write_renditions(
+    data_dir: Path,
+    upload: dict,
+    renditions: dict[str, tuple[str, bytes, int, int]],
+) -> list[tuple[str, str, str, int | None, int | None, int]]:
+    """Write variant files atomically and return their DB rows."""
+    directory = _published_dir(data_dir, upload["event_id"], upload["id"])
+    variants = []
+    for variant_kind, (name, payload, width, height) in renditions.items():
+        path = directory / name
+        _write_atomic(path, payload)
+        variants.append(
+            (
+                variant_kind,
+                path.relative_to(data_dir).as_posix(),
+                _sha256(payload),
+                width,
+                height,
+                len(payload),
+            )
+        )
+    return variants
 
 
 def _extract_taken_at(image: Image.Image) -> str | None:
@@ -231,25 +256,12 @@ def process_upload(
         display = ImageOps.exif_transpose(publish_image)
         width, height = display.width, display.height
 
-        directory = _published_dir(data_dir, upload["event_id"], upload_id)
         publish_name = "publish.png" if kind == "png" else "publish.jpg"
         renditions = {
             "publish": (publish_name, cleaned, width, height),
             "medium": ("medium.jpg", *_make_variant(cleaned, MEDIUM_MAX_EDGE)),
             "thumb": ("thumb.jpg", *_make_variant(cleaned, THUMB_MAX_EDGE)),
         }
-        for variant_kind, (name, payload, v_width, v_height) in renditions.items():
-            path = directory / name
-            _write_atomic(path, payload)
-            db.upsert_variant(
-                upload_id,
-                variant_kind,
-                path.relative_to(data_dir).as_posix(),
-                _sha256(payload),
-                v_width,
-                v_height,
-                len(payload),
-            )
     except PublishFailed as exc:
         log.warning("upload %s: publish failed: %s", upload_id, exc)
         return _fail(db, data_dir, upload, sha256=digest)
@@ -257,7 +269,16 @@ def process_upload(
         log.warning("upload %s: publish failed: %s", upload_id, exc)
         return _fail(db, data_dir, upload, sha256=digest)
 
-    db.update_upload_pipeline(
+    current = db.get_upload(upload_id)
+    if current is None or current["status"] == db_module.STATUS_DELETED:
+        return {"status": db_module.STATUS_DELETED, "skipped": True}
+    try:
+        variants = _write_renditions(data_dir, upload, renditions)
+    except Exception as exc:
+        log.warning("upload %s: publish failed: %s", upload_id, exc)
+        return _fail(db, data_dir, upload, sha256=digest)
+
+    if not db.finalize_upload_pipeline(
         upload_id,
         sha256=digest,
         status=db_module.STATUS_ACTIVE,
@@ -265,7 +286,11 @@ def process_upload(
         height=height,
         taken_at=taken_at,
         pipeline_version=PIPELINE_VERSION,
-    )
+        variants=variants,
+    ):
+        _remove_variant_files(db, data_dir, upload)
+        log.info("upload %s: discarded result after host delete", upload_id)
+        return {"status": db_module.STATUS_DELETED, "skipped": True}
     log.info("upload %s: published (%s, %dx%d)", upload_id, kind, width, height)
     if sweep_after:
         sweep_event(db, data_dir, upload["event_id"])
@@ -301,77 +326,61 @@ def _process_video(
     ):
         return {"status": upload["status"], "skipped": True}
 
-    directory = _published_dir(data_dir, upload["event_id"], upload_id)
-    directory.mkdir(parents=True, exist_ok=True)
-    preview_tmp = directory / "preview.tmp.mp4"
-    poster_tmp = directory / "poster.tmp.jpg"
-    try:
-        info = video_module.probe_video(original_path)
-        video_module.transcode_preview(original_path, preview_tmp)
-        preview_bytes = preview_tmp.read_bytes()
-        preview_info = video_module.probe_video(preview_tmp)
-        preview_width = int(preview_info["width"])
-        preview_height = int(preview_info["height"])
-        preview_path = directory / "preview.mp4"
-        os.replace(preview_tmp, preview_path)
+    with tempfile.TemporaryDirectory(prefix="afterglow-video-") as tmp:
+        temp_dir = Path(tmp)
+        preview_tmp = temp_dir / "preview.mp4"
+        poster_tmp = temp_dir / "poster.jpg"
+        try:
+            info = video_module.probe_video(original_path)
+            video_module.transcode_preview(original_path, preview_tmp)
+            preview_bytes = preview_tmp.read_bytes()
+            preview_info = video_module.probe_video(preview_tmp)
+            preview_width = int(preview_info["width"])
+            preview_height = int(preview_info["height"])
 
-        video_module.extract_poster(preview_path, poster_tmp)
-        poster_raw = poster_tmp.read_bytes()
-        cleaned_poster = _clean_original(poster_raw, "jpeg")
-        with Image.open(io.BytesIO(cleaned_poster)) as poster_image:
-            poster_width, poster_height = poster_image.size
-        poster_path = directory / "poster.jpg"
-        _write_atomic(poster_path, cleaned_poster)
+            video_module.extract_poster(preview_tmp, poster_tmp)
+            poster_raw = poster_tmp.read_bytes()
+            cleaned_poster = _clean_original(poster_raw, "jpeg")
+            with Image.open(io.BytesIO(cleaned_poster)) as poster_image:
+                poster_width, poster_height = poster_image.size
 
-        thumb_payload, thumb_width, thumb_height = _make_variant(
-            cleaned_poster, THUMB_MAX_EDGE
-        )
-        thumb_path = directory / "poster_thumb.jpg"
-        _write_atomic(thumb_path, thumb_payload)
-
-        renditions = {
-            "preview": (
-                preview_path,
-                preview_bytes,
-                preview_width,
-                preview_height,
-            ),
-            "poster": (
-                poster_path,
-                cleaned_poster,
-                poster_width,
-                poster_height,
-            ),
-            "poster_thumb": (
-                thumb_path,
-                thumb_payload,
-                thumb_width,
-                thumb_height,
-            ),
-        }
-        for variant_kind, (path, payload, v_width, v_height) in renditions.items():
-            db.upsert_variant(
-                upload_id,
-                variant_kind,
-                path.relative_to(data_dir).as_posix(),
-                _sha256(payload),
-                v_width,
-                v_height,
-                len(payload),
+            thumb_payload, thumb_width, thumb_height = _make_variant(
+                cleaned_poster, THUMB_MAX_EDGE
             )
-        db.update_upload_video_meta(
-            upload_id,
-            duration_s=info.get("duration_s"),
-            video_codec=info.get("video_codec"),
-        )
-    except (video_module.VideoError, Exception) as exc:
+            renditions = {
+                "preview": (
+                    "preview.mp4",
+                    preview_bytes,
+                    preview_width,
+                    preview_height,
+                ),
+                "poster": (
+                    "poster.jpg",
+                    cleaned_poster,
+                    poster_width,
+                    poster_height,
+                ),
+                "poster_thumb": (
+                    "poster_thumb.jpg",
+                    thumb_payload,
+                    thumb_width,
+                    thumb_height,
+                ),
+            }
+        except Exception as exc:
+            log.warning("video %s: publish failed: %s", upload_id, exc)
+            return _fail(db, data_dir, upload, sha256=digest)
+
+    current = db.get_upload(upload_id)
+    if current is None or current["status"] == db_module.STATUS_DELETED:
+        return {"status": db_module.STATUS_DELETED, "skipped": True}
+    try:
+        variants = _write_renditions(data_dir, upload, renditions)
+    except Exception as exc:
         log.warning("video %s: publish failed: %s", upload_id, exc)
         return _fail(db, data_dir, upload, sha256=digest)
-    finally:
-        preview_tmp.unlink(missing_ok=True)
-        poster_tmp.unlink(missing_ok=True)
 
-    db.update_upload_pipeline(
+    if not db.finalize_upload_pipeline(
         upload_id,
         sha256=digest,
         status=db_module.STATUS_ACTIVE,
@@ -379,7 +388,14 @@ def _process_video(
         height=preview_height,
         taken_at=info.get("taken_at"),
         pipeline_version=PIPELINE_VERSION,
-    )
+        variants=variants,
+        duration_s=info.get("duration_s"),
+        video_codec=info.get("video_codec"),
+        update_video_meta=True,
+    ):
+        _remove_variant_files(db, data_dir, upload)
+        log.info("video %s: discarded result after host delete", upload_id)
+        return {"status": db_module.STATUS_DELETED, "skipped": True}
     log.info(
         "video %s: published (%s, %dx%d)",
         upload_id,
@@ -393,16 +409,21 @@ def _process_video(
 
 
 def _fail(db: Database, data_dir: Path, upload: dict, *, sha256: str | None) -> dict:
+    current = db.get_upload(upload["id"])
     _remove_variant_files(db, data_dir, upload)
-    db.update_upload_pipeline(
+    if current is not None and current["status"] == db_module.STATUS_DELETED:
+        return {"status": db_module.STATUS_DELETED, "skipped": True}
+    updated = db.fail_upload_pipeline(
         upload["id"],
         sha256=sha256,
-        status=db_module.STATUS_PUBLISH_FAILED,
         width=upload.get("width"),
         height=upload.get("height"),
         taken_at=upload.get("taken_at"),
         pipeline_version=upload.get("pipeline_version"),
     )
+    if not updated:
+        _remove_variant_files(db, data_dir, upload)
+        return {"status": db_module.STATUS_DELETED, "skipped": True}
     return {"status": db_module.STATUS_PUBLISH_FAILED, "skipped": False}
 
 
@@ -412,6 +433,7 @@ def delete_upload(db: Database, data_dir: Path, upload_id: int) -> bool:
     if upload is None:
         return False
     db.set_upload_status(upload_id, db_module.STATUS_DELETED)
+    db.cancel_queued_tasks(upload_id, "upload deleted")
     removed = _remove_variant_files(db, data_dir, upload)
     log.info("upload %s: deleted, %d variant file(s) removed", upload_id, removed)
     sweep_event(db, data_dir, upload["event_id"])

@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from afterglow import api, pipeline, sessions
+from afterglow import video as video_module
 from afterglow.config import Settings
 from afterglow.db import (
     TASK_QUEUED,
@@ -466,6 +467,156 @@ def test_fake_video_rejected_without_row(env, tmp_path):
     resp = upload_raw(client, event_id, fake)
     assert resp.status_code == 400
     assert Database(settings.db_path).count_uploads(event_id) == 0
+
+
+def test_delete_during_photo_processing_does_not_resurrect(env, monkeypatch):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    db = Database(settings.db_path)
+    stored = settings.data_dir / "events" / event_id / "uploads" / "Alex" / "race.jpg"
+    stored.parent.mkdir(parents=True)
+    payload = jpeg_bytes()
+    stored.write_bytes(payload)
+    upload_id = db.add_upload(
+        event_id=event_id,
+        uploader_label="Alex",
+        original_filename="race.jpg",
+        stored_path=stored.relative_to(settings.data_dir).as_posix(),
+        size_bytes=len(payload),
+        content_type="image/jpeg",
+        sha256=hashlib.sha256(payload).hexdigest(),
+        status="processing",
+    )
+    original_clean = pipeline._clean_original
+
+    def racing_clean(data, kind):
+        pipeline.delete_upload(db, settings.data_dir, upload_id)
+        return original_clean(data, kind)
+
+    monkeypatch.setattr(pipeline, "_clean_original", racing_clean)
+    client.app.state.worker.enqueue(upload_id, "photo_pipeline")
+    assert wait_until(
+        lambda: db.get_upload(upload_id)["task_state"] in ("done", "failed"),
+        timeout=15,
+    )
+    row = db.get_upload(upload_id)
+    assert row["status"] == "deleted"
+    assert db.list_variants(upload_id) == []
+    published = (
+        settings.data_dir / "events" / event_id / "published" / str(upload_id)
+    )
+    assert not published.exists() or list(published.iterdir()) == []
+    assert client.get(
+        media_url(event_id, row["media_token"], "thumb")
+    ).status_code == 404
+    assert stored.is_file()
+
+
+def test_delete_during_video_processing_does_not_resurrect(env, tmp_path, monkeypatch):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    db = Database(settings.db_path)
+    src = make_mp4(tmp_path / "race.mp4", seconds=1)
+    payload = src.read_bytes()
+    stored = settings.data_dir / "events" / event_id / "uploads" / "Alex" / "race.mp4"
+    stored.parent.mkdir(parents=True)
+    stored.write_bytes(payload)
+    upload_id = db.add_upload(
+        event_id=event_id,
+        uploader_label="Alex",
+        original_filename="race.mp4",
+        stored_path=stored.relative_to(settings.data_dir).as_posix(),
+        size_bytes=len(payload),
+        content_type="video/mp4",
+        sha256=hashlib.sha256(payload).hexdigest(),
+        kind="video",
+        status="processing",
+    )
+    original_transcode = video_module.transcode_preview
+    raced = {"done": False}
+
+    def racing_transcode(source, destination):
+        if not raced["done"]:
+            raced["done"] = True
+            pipeline.delete_upload(db, settings.data_dir, upload_id)
+        return original_transcode(source, destination)
+
+    monkeypatch.setattr(video_module, "transcode_preview", racing_transcode)
+    client.app.state.worker.enqueue(upload_id, "video_pipeline")
+    assert wait_until(
+        lambda: db.get_upload(upload_id)["task_state"] in ("done", "failed"),
+        timeout=40,
+    )
+    row = db.get_upload(upload_id)
+    assert row["status"] == "deleted"
+    assert db.list_variants(upload_id) == []
+    published = (
+        settings.data_dir / "events" / event_id / "published" / str(upload_id)
+    )
+    assert not published.exists() or list(published.iterdir()) == []
+    for kind in ("preview", "poster", "poster_thumb"):
+        assert client.get(
+            media_url(event_id, row["media_token"], kind)
+        ).status_code == 404
+
+
+def test_delete_during_failed_processing_stays_deleted(env, monkeypatch):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    db = Database(settings.db_path)
+    stored = settings.data_dir / "events" / event_id / "uploads" / "Alex" / "fail.jpg"
+    stored.parent.mkdir(parents=True)
+    payload = jpeg_bytes()
+    stored.write_bytes(payload)
+    upload_id = db.add_upload(
+        event_id=event_id,
+        uploader_label="Alex",
+        original_filename="fail.jpg",
+        stored_path=stored.relative_to(settings.data_dir).as_posix(),
+        size_bytes=len(payload),
+        content_type="image/jpeg",
+        sha256=hashlib.sha256(payload).hexdigest(),
+        status="processing",
+    )
+
+    def delete_then_fail(image):
+        pipeline.delete_upload(db, settings.data_dir, upload_id)
+        raise RuntimeError("simulated pipeline failure")
+
+    monkeypatch.setattr(pipeline, "_extract_taken_at", delete_then_fail)
+    client.app.state.worker.enqueue(upload_id, "photo_pipeline")
+    assert wait_until(
+        lambda: db.get_upload(upload_id)["task_state"] in ("done", "failed"),
+        timeout=15,
+    )
+    row = db.get_upload(upload_id)
+    assert row["status"] == "deleted"
+    assert db.list_variants(upload_id) == []
+    assert stored.is_file()
+
+
+def test_delete_cancels_queued_tasks(tmp_path):
+    db = Database(tmp_path / "data" / "afterglow.db")
+    event = db.create_event("ev1", "Delete", None)
+    upload_id = db.add_upload(
+        event_id=event["id"],
+        uploader_label="Alex",
+        original_filename="a.jpg",
+        stored_path="events/ev1/uploads/Alex/a.jpg",
+        size_bytes=10,
+        content_type="image/jpeg",
+        sha256="abc",
+        status="processing",
+    )
+    task_id = db.create_task(upload_id, "photo_pipeline")
+    assert pipeline.delete_upload(db, tmp_path / "data", upload_id) is True
+    task = db.get_task(task_id)
+    assert task["state"] == "done"
+    assert task["last_error"] == "upload deleted"
+    assert db.get_upload(upload_id)["status"] == "deleted"
 
 
 def test_delete_video_removes_all_variants_and_sweep_orphans(env, tmp_path):
