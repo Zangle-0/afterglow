@@ -29,6 +29,7 @@ from afterglow.config import Settings
 from afterglow.db import Database
 from afterglow.main import create_app
 from afterglow.uploads import detect_kind
+from support import api_create_event, api_login, upload_bytes
 
 register_heif_opener()
 
@@ -110,25 +111,16 @@ def env(tmp_path, monkeypatch):
 
 
 def login(client: TestClient) -> None:
-    resp = client.post("/admin/login", data={"password": "test-admin-password"})
-    assert resp.status_code == 200
+    api_login(client)
 
 
 def create_event(client: TestClient, name="Dinner", passcode="") -> str:
-    resp = client.post(
-        "/admin/events",
-        data={"name": name, "passcode": passcode},
-        follow_redirects=False,
-    )
-    assert resp.status_code == 303
-    return resp.headers["location"].rsplit("/", 1)[-1]
+    return api_create_event(client, name=name, passcode=passcode)
 
 
 def upload(client, event_id, data, filename="IMG_0001.jpg", ctype="image/jpeg", nickname="Alex"):
-    resp = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": (filename, data, ctype)},
-        data={"nickname": nickname},
+    resp = upload_bytes(
+        client, event_id, data, filename=filename, nickname=nickname
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -283,12 +275,9 @@ def test_mp4_ftyp_upload_rejected(env):
     login(client)
     event_id = create_event(client)
     mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 100
-    resp = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("clip.mp4", mp4, "video/mp4")},
-        data={"nickname": "Alex"},
-    )
+    resp = upload_bytes(client, event_id, mp4, filename="clip.mp4", nickname="Alex")
     assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "unsupported_type"
     assert db_of(settings).count_uploads(event_id) == 0
 
 
@@ -306,9 +295,11 @@ def test_publish_failed_visible_to_host(env):
     assert db.list_variants(row["id"]) == []
     assert client.get(media_url(event_id, row["media_token"], "thumb")).status_code == 404
 
-    page = client.get(f"/admin/events/{event_id}")
-    assert "publish_failed" in page.text
-    assert "IMG_0001.jpg" in page.text
+    listing = client.get(f"/api/v1/admin/events/{event_id}/uploads").json()
+    failed = next(item for item in listing["uploads"] if item["id"] == row["id"])
+    assert failed["status"] == "publish_failed"
+    assert failed["original_filename"] == "IMG_0001.jpg"
+    assert failed["failure_reason"]
 
 
 def test_large_image_processing_time(env, capsys):
@@ -350,7 +341,10 @@ def test_media_auth_passcode_event(env):
     assert client.get(media_url(event_id, token, "original")).status_code == 200
     assert client.get(media_url("no-such-event", token, "thumb")).status_code == 404
 
-    guest.post(f"/e/{event_id}/unlock", data={"passcode": "open-sesame"})
+    unlock = guest.post(
+        f"/api/v1/events/{event_id}/unlock", json={"passcode": "open-sesame"}
+    )
+    assert unlock.status_code == 204
     assert guest.get(media_url(event_id, token, "thumb")).status_code == 200
     # Guest unlock cookie can never download the original.
     assert guest.get(media_url(event_id, token, "original")).status_code == 404
@@ -385,10 +379,10 @@ def test_delete_removes_variants_and_restore_regenerates(env):
     assert len(list(published_dir.iterdir())) == 3
 
     resp = client.post(
-        f"/admin/events/{event_id}/uploads/{row['id']}/delete",
-        follow_redirects=False,
+        f"/api/v1/admin/events/{event_id}/uploads/{row['id']}/delete"
     )
-    assert resp.status_code == 303
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "deleted"
     for kind in ("publish", "medium", "thumb"):
         assert client.get(media_url(event_id, token, kind)).status_code == 404
     assert not published_dir.exists() or list(published_dir.iterdir()) == []
@@ -397,10 +391,10 @@ def test_delete_removes_variants_and_restore_regenerates(env):
     assert db.get_upload(row["id"])["status"] == "deleted"
 
     resp = client.post(
-        f"/admin/events/{event_id}/uploads/{row['id']}/restore",
-        follow_redirects=False,
+        f"/api/v1/admin/events/{event_id}/uploads/{row['id']}/restore"
     )
-    assert resp.status_code == 303
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "active"
     assert client.get(media_url(event_id, token, "thumb")).status_code == 200
     assert db.get_upload(row["id"])["status"] == "active"
 

@@ -1,0 +1,1192 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  adminCreateEvent,
+  adminDeleteUpload,
+  adminGetEvent,
+  adminListEvents,
+  adminListUploads,
+  adminLogin,
+  adminLogout,
+  adminRestoreUpload,
+  adminRetryUpload,
+  adminToggleUpload,
+  healthz,
+} from "../api.js";
+import Brand from "../components/Brand.jsx";
+import QrCode from "../components/QrCode.jsx";
+import { useToast } from "../components/Toast.jsx";
+import {
+  IconCheck,
+  IconCopy,
+  IconDownload,
+  IconImage,
+  IconLock,
+  IconPlay,
+  IconRefresh,
+  IconRetry,
+  IconScreen,
+  IconTrash,
+  IconUpload,
+  IconVideo,
+} from "../icons.jsx";
+import { Link, useRouter } from "../router.jsx";
+import {
+  copyText,
+  errorMessage,
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  hostThumbUrl,
+  mediaFor,
+} from "../utils.js";
+
+function LoginView({ onLogin, error, pending }) {
+  const [password, setPassword] = useState("");
+  return (
+    <div className="admin-login-page">
+      <div className="admin-login-glow" aria-hidden="true" />
+      <div className="admin-login-top">
+        <Brand tag="主持人后台" />
+      </div>
+      <div className="admin-login-card">
+        <span className="eyebrow">HOST CONSOLE</span>
+        <h1>主持人登录</h1>
+        <p className="pd">
+          管理活动、二维码与上传。输入服务端配置的主持人口令进入后台。
+        </p>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!password) {
+              onLogin("");
+              return;
+            }
+            onLogin(password);
+          }}
+          className="login-form"
+        >
+          <label htmlFor="admin-password">主持人密码</label>
+          <input
+            id="admin-password"
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            placeholder="请输入 ADMIN_PASSWORD"
+            autoComplete="current-password"
+            autoFocus
+            required
+          />
+          {error ? <p className="form-error" role="alert">{error}</p> : null}
+          <button type="submit" className="btn btn-main" disabled={pending}>
+            {pending ? "验证中…" : "进入后台"}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function SetupRequired() {
+  return (
+    <div className="admin-login-page">
+      <div className="admin-login-glow" aria-hidden="true" />
+      <div className="admin-login-top">
+        <Brand tag="主持人后台" />
+      </div>
+      <div className="admin-login-card">
+        <span className="eyebrow">SETUP REQUIRED</span>
+        <h1>需要配置主持人密码</h1>
+        <p className="pd">
+          服务端尚未设置 <code>ADMIN_PASSWORD</code> 环境变量。请参照
+          <code>.env.example</code> 设置一个足够长的随机口令并重启服务；宾客上传页不受影响。
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function HealthBanner({ health }) {
+  if (!health) return null;
+  if (health.ffmpeg !== false && health.libx264 !== false) return null;
+  let text;
+  if (health.ffmpeg === false && health.libx264 === false) {
+    text = "服务器缺少 ffmpeg 或 libx264 编码器：视频上传与预览暂不可用，照片上传与画廊正常。";
+  } else if (health.ffmpeg === false) {
+    text = "服务器缺少 ffmpeg / ffprobe：视频上传与预览暂不可用，照片上传与画廊正常。";
+  } else {
+    text = "服务器缺少 libx264 编码器：视频上传与预览暂不可用，照片上传与画廊正常。";
+  }
+  return (
+    <div className="warning-banner" role="status">
+      <strong>视频功能降级</strong>
+      <span>{text}</span>
+    </div>
+  );
+}
+
+function uploadStatusMeta(upload) {
+  if (upload.status === "deleted") {
+    return { label: "已下架", cls: "muted" };
+  }
+  if (upload.status === "publish_failed" || upload.task_state === "failed") {
+    return { label: "处理失败", cls: "bad" };
+  }
+  if (upload.status === "active" && upload.task_state === "done") {
+    return { label: "已发布", cls: "ok" };
+  }
+  if (upload.task_state === "processing") {
+    return { label: "处理中", cls: "warm" };
+  }
+  if (upload.task_state === "queued") {
+    return { label: "等待处理", cls: "warm" };
+  }
+  return { label: upload.status, cls: "muted" };
+}
+
+function EventListView({
+  events,
+  loading,
+  error,
+  onRefresh,
+  onCreate,
+  creating,
+  createError,
+}) {
+  const { navigate } = useRouter();
+  const [name, setName] = useState("");
+  const [passcode, setPasscode] = useState("");
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!name.trim()) return;
+    const created = await onCreate(name.trim(), passcode.trim());
+    if (created) {
+      setName("");
+      setPasscode("");
+    }
+  };
+
+  return (
+    <>
+      <div className="admin-head">
+        <div>
+          <span className="eyebrow">EVENTS</span>
+          <h1>活动</h1>
+          <p className="lead">创建活动、打开二维码，让宾客扫码上传；每场活动独立保存。</p>
+        </div>
+        <button type="button" className="btn btn-ghost btn-small" onClick={onRefresh}>
+          <IconRefresh width="15" height="15" />
+          刷新
+        </button>
+      </div>
+
+      <div className="panel create-panel">
+        <h2>创建活动</h2>
+        <p className="pd">创建后会立即进入活动详情页，可展示二维码并开始收集照片。</p>
+        <form className="create-form" onSubmit={submit}>
+          <div className="field">
+            <label htmlFor="event-name">活动名称</label>
+            <input
+              id="event-name"
+              type="text"
+              maxLength={120}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="例如：冬夜小聚"
+              required
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="event-passcode">宾客口令（可选）</label>
+            <input
+              id="event-passcode"
+              type="text"
+              maxLength={64}
+              value={passcode}
+              onChange={(event) => setPasscode(event.target.value)}
+              placeholder="留空表示扫码直进，无需口令"
+              autoComplete="off"
+            />
+          </div>
+          <div className="create-actions">
+            <button type="submit" className="btn btn-main" disabled={creating}>
+              {creating ? "创建中…" : "创建活动"}
+            </button>
+            {createError ? <span className="form-error" role="alert">{createError}</span> : null}
+          </div>
+        </form>
+      </div>
+
+      <section className="events-section" aria-busy={loading}>
+        <div className="section-title-row">
+          <h2>全部活动</h2>
+          <span className="muted">{events.length} 场</span>
+        </div>
+        {loading && !events.length ? (
+          <div className="gallery-loading">
+            <div className="spinner" aria-hidden="true" />
+            <p>正在加载活动…</p>
+          </div>
+        ) : error && !events.length ? (
+          <div className="state-box">
+            <p>{error}</p>
+            <button type="button" className="btn btn-main btn-small" onClick={onRefresh}>
+              <IconRetry width="15" height="15" />
+              重试
+            </button>
+          </div>
+        ) : events.length ? (
+          <div className="event-list">
+            {events.map((item) => {
+              const failed = Number(item.failed_count || 0);
+              return (
+                <Link
+                  key={item.id}
+                  to={`/admin/events/${encodeURIComponent(item.id)}`}
+                  className="event-card panel"
+                >
+                  <div className="event-card-top">
+                    <h3>{item.name}</h3>
+                    <span className={`pill ${item.upload_open ? "ok" : "muted"}`}>
+                      {item.upload_open ? "上传开放" : "上传已关闭"}
+                    </span>
+                  </div>
+                  <div className="event-card-stats">
+                    <div>
+                      <b>{item.photo_count ?? 0}</b>
+                      <span>照片</span>
+                    </div>
+                    <div>
+                      <b>{item.video_count ?? 0}</b>
+                      <span>视频</span>
+                    </div>
+                    <div>
+                      <b>{item.upload_count ?? 0}</b>
+                      <span>上传总数</span>
+                    </div>
+                    {failed > 0 ? (
+                      <div className="stat-fail">
+                        <b>{failed}</b>
+                        <span>失败</span>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="event-card-meta">
+                    <span>最近上传：{item.last_upload_at ? formatDateTime(item.last_upload_at) : "—"}</span>
+                    <span>
+                      {item.requires_passcode ? (
+                        <>
+                          <IconLock width="13" height="13" /> 口令保护
+                        </>
+                      ) : (
+                        "免口令"
+                      )}
+                    </span>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="empty-gallery">
+            <div className="empty-icon">
+              <IconUpload width="30" height="30" />
+            </div>
+            <h3>还没有活动</h3>
+            <p>在上方填写活动名称，创建第一场聚会吧。</p>
+          </div>
+        )}
+      </section>
+    </>
+  );
+}
+
+function AdminUploadRow({
+  upload,
+  busy,
+  onDelete,
+  onRestore,
+  onRetry,
+}) {
+  const status = uploadStatusMeta(upload);
+  const isVideo = upload.kind === "video";
+  const thumbUrl = hostThumbUrl(upload);
+  const originalUrl = upload.original_url || null;
+  const canPreview =
+    isVideo && upload.status === "active" && upload.task_state === "done" && mediaFor(upload, "preview");
+  const isDeleted = upload.status === "deleted";
+  const isFailed =
+    upload.status === "publish_failed" || upload.task_state === "failed";
+
+  return (
+    <article className={`admin-upload-row ${isDeleted ? "is-deleted" : ""}`}>
+      <div className="admin-thumb">
+        {thumbUrl && !isDeleted ? (
+          <img src={thumbUrl} alt="" loading="lazy" />
+        ) : (
+          <span className="thumb-placeholder">
+            {isVideo ? <IconVideo width="22" height="22" /> : <IconImage width="22" height="22" />}
+          </span>
+        )}
+        {isVideo ? (
+          <span className="thumb-kind">
+            <IconPlay width="11" height="11" />
+          </span>
+        ) : null}
+      </div>
+
+      <div className="admin-upload-info">
+        <div className="admin-upload-title">
+          <strong title={upload.original_filename}>{upload.original_filename}</strong>
+          <span className="kind-chip">{isVideo ? "视频" : "照片"}</span>
+          <span className={`pill ${status.cls}`}>{status.label}</span>
+        </div>
+        <div className="admin-upload-meta">
+          <span>上传者：{upload.uploader_label}</span>
+          <span>{formatDateTime(upload.created_at)}</span>
+          <span>{formatBytes(upload.size_bytes)}</span>
+          {isVideo && upload.duration_s ? <span>{formatDuration(upload.duration_s)}</span> : null}
+        </div>
+        {isFailed && upload.failure_reason ? (
+          <p className="failure-reason">失败原因：{upload.failure_reason}</p>
+        ) : null}
+        {upload.task_state === "queued" || upload.task_state === "processing" ? (
+          <p className="upload-processing">
+            <span className="mini-spinner" aria-hidden="true" />
+            {upload.task_state === "queued" ? "等待处理队列…" : "正在处理，完成后自动上墙…"}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="admin-upload-actions">
+        {canPreview ? (
+          <a
+            className="btn btn-ghost btn-small"
+            href={mediaFor(upload, "preview")}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <IconPlay width="13" height="13" />
+            预览
+          </a>
+        ) : null}
+        {originalUrl ? (
+          <a className="btn btn-ghost btn-small" href={originalUrl} download>
+            <IconDownload width="14" height="14" />
+            下载原文件
+          </a>
+        ) : null}
+        {isFailed ? (
+          <button
+            type="button"
+            className="btn btn-ghost btn-small"
+            onClick={() => onRetry(upload)}
+            disabled={busy}
+          >
+            <IconRetry width="14" height="14" />
+            {busy ? "处理中…" : "重试"}
+          </button>
+        ) : null}
+        {isDeleted ? (
+          <button
+            type="button"
+            className="btn btn-main btn-small"
+            onClick={() => onRestore(upload)}
+            disabled={busy}
+          >
+            <IconCheck width="14" height="14" />
+            {busy ? "恢复中…" : "恢复上墙"}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-danger btn-small"
+            onClick={() => onDelete(upload)}
+            disabled={busy}
+          >
+            <IconTrash width="14" height="14" />
+            删除
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function EventDetailView({
+  eventId,
+  detail,
+  detailLoading,
+  detailError,
+  uploads,
+  uploadsLoading,
+  uploadsError,
+  onReload,
+  onDetailUpdate,
+  onReplaceUpload,
+  onRefreshDetail,
+  health,
+}) {
+  const { navigate } = useRouter();
+  const showToast = useToast();
+  const [toggling, setToggling] = useState(false);
+  const [busyIds, setBusyIds] = useState(() => new Set());
+  const busyRef = useRef(new Set());
+  busyRef.current = busyIds;
+  const pollingRef = useRef(false);
+
+  const authOrToast = useCallback(
+    (err) => {
+      if (err && err.status === 401) {
+        showToast("登录已失效，请重新登录");
+        window.dispatchEvent(new CustomEvent("afterglow-unauthorized"));
+      } else {
+        showToast(errorMessage(err));
+      }
+    },
+    [showToast]
+  );
+
+  // Silent poll so processing uploads flip to published without manual refresh.
+  useEffect(() => {
+    if (!detail) return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (pollingRef.current || busyRef.current.size > 0 || toggling) return;
+      pollingRef.current = true;
+      Promise.resolve(onRefreshDetail())
+        .catch(() => {})
+        .finally(() => {
+          pollingRef.current = false;
+        });
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [detail, onRefreshDetail, toggling]);
+
+  const handleCopy = async (text, message) => {
+    try {
+      await copyText(text);
+      showToast(message);
+    } catch {
+      showToast("复制失败，请手动复制链接");
+    }
+  };
+
+  const handleToggle = async () => {
+    if (!detail || toggling) return;
+    setToggling(true);
+    try {
+      const result = await adminToggleUpload(eventId);
+      onDetailUpdate({ ...detail, upload_open: Boolean(result.upload_open) });
+      showToast(
+        result.upload_open
+          ? "已开放上传，宾客可以继续上传"
+          : "已关闭上传，进行中的分片会话已中止"
+      );
+    } catch (err) {
+      authOrToast(err);
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  const setBusy = (id, value) => {
+    setBusyIds((previous) => {
+      const next = new Set(previous);
+      if (value) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const handleDelete = async (upload) => {
+    setBusy(upload.id, true);
+    try {
+      const updated = await adminDeleteUpload(eventId, upload.id);
+      onReplaceUpload(updated);
+      onRefreshDetail();
+      const kindLabel = upload.kind === "video" ? "视频" : "照片";
+      showToast(`已下架 ${upload.uploader_label} 的${kindLabel}`, {
+        label: "撤销",
+        onClick: async () => {
+          try {
+            const restored = await adminRestoreUpload(eventId, upload.id);
+            onReplaceUpload(restored);
+            onRefreshDetail();
+            showToast("已恢复上墙");
+          } catch (err) {
+            authOrToast(err);
+          }
+        },
+      });
+    } catch (err) {
+      authOrToast(err);
+    } finally {
+      setBusy(upload.id, false);
+    }
+  };
+
+  const handleRestore = async (upload) => {
+    setBusy(upload.id, true);
+    try {
+      const restored = await adminRestoreUpload(eventId, upload.id);
+      onReplaceUpload(restored);
+      onRefreshDetail();
+      showToast("已恢复上墙");
+    } catch (err) {
+      authOrToast(err);
+    } finally {
+      setBusy(upload.id, false);
+    }
+  };
+
+  const handleRetry = async (upload) => {
+    setBusy(upload.id, true);
+    try {
+      const retried = await adminRetryUpload(eventId, upload.id);
+      onReplaceUpload(retried);
+      onRefreshDetail();
+      showToast("已重新加入处理队列");
+    } catch (err) {
+      authOrToast(err);
+    } finally {
+      setBusy(upload.id, false);
+    }
+  };
+
+  if (detailLoading && !detail) {
+    return (
+      <div className="gallery-loading">
+        <div className="spinner" aria-hidden="true" />
+        <p>正在加载活动详情…</p>
+      </div>
+    );
+  }
+
+  if (detailError && !detail) {
+    return (
+      <div className="state-box">
+        <p>{detailError}</p>
+        <div className="state-box-actions">
+          <button type="button" className="btn btn-main btn-small" onClick={onReload}>
+            <IconRetry width="15" height="15" />
+            重试
+          </button>
+          <Link to="/admin" className="btn btn-ghost btn-small">
+            返回活动列表
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (!detail) return null;
+
+  const guestUrls = detail.guest_urls || {};
+  const lanUrl = guestUrls.lan || "";
+  const publicUrl = guestUrls.public || "";
+  const photoCount = Number(detail.photo_count ?? uploads.filter((item) => item.kind !== "video").length);
+  const videoCount = Number(detail.video_count ?? uploads.filter((item) => item.kind === "video").length);
+  const uploadCount = Number(detail.upload_count ?? uploads.length);
+  const failedCount = Number(detail.failed_count ?? uploads.filter((item) => item.status === "publish_failed").length);
+  const pendingCount = uploads.filter((item) =>
+    ["queued", "processing"].includes(item.task_state)
+  ).length;
+
+  return (
+    <>
+      <div className="detail-head">
+        <div className="detail-title">
+          <button type="button" className="back-link" onClick={() => navigate("/admin")}>
+            ← 活动列表
+          </button>
+          <div className="detail-title-row">
+            <h1>{detail.name}</h1>
+            <span className={`pill ${detail.upload_open ? "ok" : "muted"}`}>
+              {detail.upload_open ? "上传开放中" : "上传已关闭"}
+            </span>
+            {detail.requires_passcode ? (
+              <span className="pill warm">
+                <IconLock width="12" height="12" /> 口令保护
+              </span>
+            ) : null}
+          </div>
+          <p className="lead">
+            {detail.upload_open
+              ? "宾客扫描二维码即可免注册上传；上传处理完成后立刻出现在画廊与大屏。"
+              : "上传已截止，宾客仍可浏览画廊；随时可以重新开放上传。"}
+          </p>
+        </div>
+        <div className="detail-actions">
+          <a
+            className="btn btn-ghost btn-small"
+            href={`/e/${encodeURIComponent(eventId)}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            打开宾客页
+          </a>
+          <a
+            className="btn btn-ghost btn-small"
+            href={`/e/${encodeURIComponent(eventId)}/screen`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <IconScreen width="15" height="15" />
+            打开大屏
+          </a>
+          <button type="button" className="btn btn-ghost btn-small" onClick={onReload}>
+            <IconRefresh width="15" height="15" />
+            刷新
+          </button>
+        </div>
+      </div>
+
+      <HealthBanner health={health} />
+
+      <div className="statrow host-stats">
+        <div className="stat">
+          <b>{uploadCount}</b>
+          <span>上传总数</span>
+        </div>
+        <div className="stat">
+          <b>{photoCount}</b>
+          <span>照片</span>
+        </div>
+        <div className="stat">
+          <b>{videoCount}</b>
+          <span>视频</span>
+        </div>
+        <div className={`stat ${failedCount > 0 ? "stat-fail" : ""}`}>
+          <b>{failedCount}</b>
+          <span>失败数</span>
+        </div>
+      </div>
+
+      <div className="host-grid">
+        <section className="panel qr-panel">
+          <h2>邀请二维码</h2>
+          <p className="pd">局域网与公网两个入口指向同一场活动，扫码即可上传。</p>
+          <div className="qrduo">
+            <div className="qrbox">
+              <QrCode value={lanUrl} size={300} label="局域网活动二维码" />
+              <b>局域网 · 优先</b>
+              <span>{lanUrl}</span>
+              <button
+                type="button"
+                className="mini-link copy-link"
+                onClick={() => handleCopy(lanUrl, "局域网链接已复制")}
+              >
+                <IconCopy width="13" height="13" />
+                复制局域网链接
+              </button>
+            </div>
+            {publicUrl ? (
+              <div className="qrbox">
+                <QrCode value={publicUrl} size={300} label="公网活动二维码" />
+                <b>公网 · 备用</b>
+                <span>{publicUrl}</span>
+                <button
+                  type="button"
+                  className="mini-link copy-link"
+                  onClick={() => handleCopy(publicUrl, "公网链接已复制")}
+                >
+                  <IconCopy width="13" height="13" />
+                  复制公网链接
+                </button>
+              </div>
+            ) : (
+              <div className="qrbox qr-missing">
+                <div className="qr-missing-icon">
+                  <IconCopy width="26" height="26" />
+                </div>
+                <b>公网地址未配置</b>
+                <span>
+                  当前为局域网模式，仅显示局域网二维码。配置 PUBLIC_BASE_URL 后可启用公网通道。
+                </span>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="panel settings-panel">
+          <h2>活动设置</h2>
+          <p className="pd">改动即时生效，不需要重启服务。</p>
+          <div className="switch-row">
+            <div className="st">
+              <b>开放上传</b>
+              <span>
+                {detail.upload_open
+                  ? "当前宾客可以继续上传；关闭后活动转为只读，进行中的分片会话会中止。"
+                  : "当前已关闭上传；重新开启后宾客可继续扫码上传。"}
+              </span>
+            </div>
+            <button
+              type="button"
+              className={`sw ${detail.upload_open ? "on" : ""}`}
+              onClick={handleToggle}
+              disabled={toggling}
+              aria-label={detail.upload_open ? "关闭上传" : "开放上传"}
+              aria-pressed={Boolean(detail.upload_open)}
+            >
+              <span className="visually-hidden">
+                {detail.upload_open ? "关闭上传" : "开放上传"}
+              </span>
+            </button>
+          </div>
+          <div className="switch-row">
+            <div className="st">
+              <b>口令保护</b>
+              <span>
+                {detail.requires_passcode
+                  ? "已开启：宾客需输入口令才能进入活动与浏览画廊。"
+                  : "未开启：拿到链接或扫码即可直接进入。"}
+              </span>
+            </div>
+            <span className={`pill ${detail.requires_passcode ? "warm" : "muted"}`}>
+              {detail.requires_passcode ? "已开启" : "未开启"}
+            </span>
+          </div>
+          <div className="settings-links">
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              onClick={() =>
+                handleCopy(lanUrl, "局域网链接已复制")
+              }
+            >
+              <IconCopy width="14" height="14" />
+              复制局域网链接
+            </button>
+            {publicUrl ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={() => handleCopy(publicUrl, "公网链接已复制")}
+              >
+                <IconCopy width="14" height="14" />
+                复制公网链接
+              </button>
+            ) : (
+              <span className="muted small-note">公网未配置 · 仅局域网二维码</span>
+            )}
+          </div>
+          <p className="pd small-note">
+            活动 ID：<code>{detail.id}</code>
+          </p>
+        </section>
+
+        <section className="panel wide uploads-panel">
+          <div className="panel-title-row">
+            <div>
+              <h2>管理上传</h2>
+              <p className="pd">
+                删除后立即从画廊与大屏下架，可在提示条中撤销恢复；处理失败可重试或下载原文件。
+              </p>
+            </div>
+            <div className="panel-title-meta">
+              {pendingCount > 0 ? (
+                <span className="processing-pill">
+                  <span className="mini-spinner" aria-hidden="true" />
+                  {pendingCount} 个处理中
+                </span>
+              ) : null}
+              <span className="muted">{uploads.length} 条</span>
+            </div>
+          </div>
+
+          {failedCount > 0 ? (
+            <div className="failed-banner" role="alert">
+              <strong>{failedCount} 个上传处理失败</strong>
+              <span>失败文件不会出现在画廊，也不会对外提供媒体；原文件已保留，可重试或下载原文件离线处理。</span>
+            </div>
+          ) : null}
+
+          {uploadsLoading && !uploads.length ? (
+            <div className="gallery-loading">
+              <div className="spinner" aria-hidden="true" />
+              <p>正在加载上传列表…</p>
+            </div>
+          ) : uploadsError && !uploads.length ? (
+            <div className="state-box">
+              <p>{uploadsError}</p>
+              <button type="button" className="btn btn-main btn-small" onClick={onReload}>
+                <IconRetry width="15" height="15" />
+                重新加载
+              </button>
+            </div>
+          ) : uploads.length ? (
+            <div className="admin-upload-list">
+              {uploads.map((upload) => (
+                <AdminUploadRow
+                  key={upload.id}
+                  upload={upload}
+                  busy={busyIds.has(upload.id)}
+                  onDelete={handleDelete}
+                  onRestore={handleRestore}
+                  onRetry={handleRetry}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="empty-gallery compact">
+              <div className="empty-icon">
+                <IconImage width="28" height="28" />
+              </div>
+              <h3>还没有上传</h3>
+              <p>把宾客页二维码发给朋友，上传成功后会显示在这里。</p>
+            </div>
+          )}
+        </section>
+      </div>
+    </>
+  );
+}
+
+export default function AdminPage({ eventId = null }) {
+  const showToast = useToast();
+  const { navigate } = useRouter();
+  const [auth, setAuth] = useState("loading");
+  const [authError, setAuthError] = useState("");
+  const [loginPending, setLoginPending] = useState(false);
+  const [loginError, setLoginError] = useState("");
+
+  const [events, setEvents] = useState([]);
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [eventsError, setEventsError] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState("");
+
+  const [detail, setDetail] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const [uploads, setUploads] = useState([]);
+  const [uploadsLoading, setUploadsLoading] = useState(false);
+  const [uploadsError, setUploadsError] = useState("");
+  const [health, setHealth] = useState(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    function onUnauthorized() {
+      setAuth("login");
+      setLoginError("登录已失效，请重新登录");
+    }
+    window.addEventListener("afterglow-unauthorized", onUnauthorized);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener("afterglow-unauthorized", onUnauthorized);
+    };
+  }, []);
+
+  const loadEvents = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setEventsLoading(true);
+    try {
+      const data = await adminListEvents();
+      if (!mountedRef.current) return;
+      setEvents(data.events || []);
+      setEventsError("");
+      if (!silent) setAuth("ready");
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err && err.code === "admin_unconfigured") {
+        setAuth("unconfigured");
+      } else if (err && (err.status === 401 || err.code === "unauthorized")) {
+        setAuth("login");
+      } else if (!silent) {
+        setEventsError(errorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current && !silent) setEventsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function init() {
+      setAuth("loading");
+      setAuthError("");
+      try {
+        const data = await adminListEvents();
+        if (!active) return;
+        setEvents(data.events || []);
+        setAuth("ready");
+      } catch (err) {
+        if (!active) return;
+        if (err && err.code === "admin_unconfigured") setAuth("unconfigured");
+        else if (err && (err.status === 401 || err.code === "unauthorized")) {
+          setAuth("login");
+          setLoginError("");
+        } else {
+          setAuth("error");
+          setAuthError(errorMessage(err));
+        }
+      }
+    }
+    init();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (auth !== "ready") return;
+    let cancelled = false;
+    healthz()
+      .then((data) => {
+        if (!cancelled) setHealth(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [auth]);
+
+  const loadDetail = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!eventId) return;
+      if (!silent) {
+        setDetailLoading(true);
+        setUploadsLoading(true);
+        setDetailError("");
+        setUploadsError("");
+      }
+      try {
+        const [eventData, uploadData] = await Promise.all([
+          adminGetEvent(eventId),
+          adminListUploads(eventId),
+        ]);
+        if (!mountedRef.current) return;
+        setDetail(eventData);
+        setUploads(uploadData);
+        setDetailError("");
+        setUploadsError("");
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (err && err.status === 401) {
+          setAuth("login");
+          setLoginError("登录已失效，请重新登录");
+          return;
+        }
+        if (err && err.code === "not_found") {
+          if (!silent) {
+            setDetail(null);
+            setUploads([]);
+            setDetailError("活动不存在或已被移除");
+          }
+        } else if (!silent) {
+          setDetailError(errorMessage(err));
+        }
+      } finally {
+        if (mountedRef.current && !silent) {
+          setDetailLoading(false);
+          setUploadsLoading(false);
+        }
+      }
+    },
+    [eventId]
+  );
+
+  useEffect(() => {
+    if (auth !== "ready" || !eventId) {
+      if (!eventId) {
+        setDetail(null);
+        setUploads([]);
+        setDetailError("");
+        setUploadsError("");
+      }
+      return;
+    }
+    setDetail(null);
+    setUploads([]);
+    loadDetail();
+  }, [auth, eventId, loadDetail]);
+
+  const refreshDetail = useCallback(() => {
+    return loadDetail({ silent: true });
+  }, [loadDetail]);
+
+  const handleLogin = async (password) => {
+    if (!password) {
+      setLoginError("请输入主持人密码");
+      return;
+    }
+    setLoginPending(true);
+    setLoginError("");
+    try {
+      await adminLogin(password);
+      if (!mountedRef.current) return;
+      setAuth("ready");
+      await loadEvents({ silent: true });
+      showToast("登录成功");
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err && err.code === "invalid_password") {
+        setLoginError("口令不正确，请重试");
+      } else {
+        setLoginError(errorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) setLoginPending(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await adminLogout();
+    } catch {
+      // Clearing the local view is still the right UX even if offline.
+    }
+    setEvents([]);
+    setDetail(null);
+    setUploads([]);
+    setAuth("login");
+    setLoginError("");
+    navigate("/admin");
+    showToast("已退出登录");
+  };
+
+  const handleRefreshEvents = async () => {
+    await loadEvents();
+    if (eventsError) showToast(eventsError);
+  };
+
+  const handleCreate = async (name, passcode) => {
+    setCreating(true);
+    setCreateError("");
+    try {
+      const created = await adminCreateEvent(name, passcode);
+      if (!mountedRef.current) return null;
+      setEvents((previous) => [created, ...previous]);
+      showToast("活动已创建");
+      navigate(`/admin/events/${encodeURIComponent(created.id)}`);
+      return created;
+    } catch (err) {
+      if (!mountedRef.current) return null;
+      if (err && err.status === 401) {
+        setAuth("login");
+        setLoginError("登录已失效，请重新登录");
+      } else {
+        const message = errorMessage(err);
+        setCreateError(message);
+        showToast(message);
+      }
+      return null;
+    } finally {
+      if (mountedRef.current) setCreating(false);
+    }
+  };
+
+  if (auth === "loading") {
+    return (
+      <div className="admin-login-page">
+        <div className="admin-login-glow" aria-hidden="true" />
+        <div className="admin-login-top">
+          <Brand tag="主持人后台" />
+        </div>
+        <div className="admin-login-card center">
+          <div className="spinner" aria-hidden="true" />
+          <p>正在确认登录状态…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (auth === "unconfigured") return <SetupRequired />;
+
+  if (auth === "login") {
+    return (
+      <LoginView
+        onLogin={handleLogin}
+        error={loginError}
+        pending={loginPending}
+      />
+    );
+  }
+
+  if (auth === "error") {
+    return (
+      <div className="admin-login-page">
+        <div className="admin-login-glow" aria-hidden="true" />
+        <div className="admin-login-top">
+          <Brand tag="主持人后台" />
+        </div>
+        <div className="admin-login-card center">
+          <h1>后台暂时无法连接</h1>
+          <p className="pd">{authError}</p>
+          <button
+            type="button"
+            className="btn btn-main"
+            onClick={() => {
+              setAuth("loading");
+              window.location.reload();
+            }}
+          >
+            重试
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="admin-page">
+      <header className="admin-top">
+        <div className="admin-top-in">
+          <Link to="/admin" className="brand-link" aria-label="返回活动列表">
+            <Brand tag="主持人后台" />
+          </Link>
+          <div className="admin-top-actions">
+            {eventId ? (
+              <Link to="/admin" className="btn btn-ghost btn-small">
+                ← 活动列表
+              </Link>
+            ) : null}
+            <button type="button" className="btn btn-ghost btn-small" onClick={handleLogout}>
+              退出登录
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="wrap admin-main">
+        {!eventId ? <HealthBanner health={health} /> : null}
+        {eventId ? (
+          <EventDetailView
+            eventId={eventId}
+            detail={detail}
+            detailLoading={detailLoading}
+            detailError={detailError}
+            uploads={uploads}
+            uploadsLoading={uploadsLoading}
+            uploadsError={uploadsError}
+            onReload={() => loadDetail()}
+            onDetailUpdate={setDetail}
+            onReplaceUpload={(updated) =>
+              setUploads((previous) =>
+                previous.map((item) => (item.id === updated.id ? updated : item))
+              )
+            }
+            onRefreshDetail={refreshDetail}
+            health={health}
+          />
+        ) : (
+          <EventListView
+            events={events}
+            loading={eventsLoading}
+            error={eventsError}
+            onRefresh={handleRefreshEvents}
+            onCreate={handleCreate}
+            creating={creating}
+            createError={createError}
+          />
+        )}
+      </main>
+
+      <footer className="guest-foot">
+        <div className="fzh">追 忆 · A F T E R G L O W</div>
+        <p>主持人后台 · 改动即时生效 · 原文件仅在这里可下载</p>
+      </footer>
+    </div>
+  );
+}

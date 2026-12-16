@@ -1,3 +1,11 @@
+FROM node:22-alpine AS frontend
+
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -15,6 +23,7 @@ RUN apt-get update \
 
 COPY pyproject.toml README.md ./
 COPY afterglow ./afterglow
+COPY --from=frontend /app/afterglow/static ./afterglow/static
 COPY third-party ./third-party
 
 RUN pip install --no-cache-dir . \
@@ -28,6 +37,6 @@ EXPOSE 8000
 VOLUME ["/app/data"]
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import json,os,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8000')+'/healthz', timeout=4)); raise SystemExit(0 if d.get('status')=='ok' and d.get('ffmpeg') is True else 1)" || exit 1
+    CMD python -c "import json,os,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8000')+'/healthz', timeout=4)); raise SystemExit(0 if d.get('status')=='ok' and d.get('ffmpeg') is True and d.get('libx264') is True else 1)" || exit 1
 
 CMD ["sh", "-c", "uvicorn afterglow.main:app --host 0.0.0.0 --port ${PORT}"]

@@ -1,99 +1,100 @@
 # 追忆 Afterglow
 
-Self-hosted QR photo collection for gatherings: the host creates an
-event and shows a QR code, guests scan it and upload the photos from
-their own phones — no account, no app install. Photos land on your
-own server, organized per event and per guest.
+Self-hosted QR photo collection and live wall for gatherings: the host
+creates an event and shows a QR code, guests scan it and upload photos
+and videos from their own phones — no account, no app install. Photos
+land on your own server, organized per event and per guest, and appear
+on the gallery and big screen after metadata-safe processing.
 
 > *Afterglow — everyone's photos, one shared memory.*
 
-## Status: T2b media pipeline
+## Status: T3 frontend + gallery/live wall
 
-The chain now runs end to end: **create event → scan QR → resumable
-chunk upload → background processing → metadata-stripped preview and
-poster served through an authenticated media route**, with originals
-downloadable by the host only.
+The chain runs end to end: **create event → show LAN/public QR →
+resumable chunk upload → background processing → metadata-stripped
+gallery → big-screen slideshow**, with host moderation and original
+downloads in a React 19 + Vite single-page frontend served by FastAPI.
 
 What works today:
 
-- Docker Compose deployment with a health check; data persists in a
-  mounted volume (SQLite + uploaded files). Note: the Docker image
-  build itself is not yet verified on a Docker host (the package
-  install path it uses is covered by tests; image build verification
-  and bundling ffmpeg are tracked for the release milestone).
-- Host creates events (random, unguessable event IDs; optional guest
-  passcode; uploads can be opened/closed). Host access uses a single
-  admin password from the environment — there is no account system.
-- Guests upload JPEG, PNG, HEIC photos and MP4/MOV videos without
-  registering. Type is checked by magic bytes (HEIC by its ISO-BMFF
-  brand; videos by MP4/QuickTime/HEVC ftyp brands plus an ffprobe
-  check that a real video stream exists). Originals are stored under
-  `data/events/<event_id>/uploads/<guest-name>/` and recorded in
-  SQLite with a content hash.
-- Resumable chunked uploads: `POST /api/v1/events/{id}/uploads/init`
-  issues a 128-bit session id and fixed 4 MiB `chunk_size`, chunks go
-  to `PUT .../uploads/{session_id}/chunks/{index}` (idempotent;
-  re-uploading the same index overwrites), `GET .../uploads/{id}`
-  lists received chunks for resume, and `POST .../complete` assembles
-  and validates the file before queuing it. Open sessions expire
-  after 24 hours, are swept at startup and after pipeline runs, and
-  are aborted when the host closes uploads. The mobile upload page
-  uses this chunk flow for both photos and videos, retries individual
-  chunks, and resumes after refresh from the stored session.
-- Processing is asynchronous through a single in-process worker
-  backed by a durable SQLite `tasks` table (one transcode at a time).
-  Interrupted `running` tasks are reset to `queued` on restart and
-  continue. Failures retry up to 2 times (3 attempts total), then
-  become `failed`/`publish_failed`, visible on the host event page
-  with a manual Retry button. Guests poll
-  `GET /api/v1/events/{id}/uploads/{upload_id}/status`.
-- Photos: location data is stripped by the vendored Fussel privacy
-  package (allow-list rebuild, image data never re-encoded; HEIC is
-  decoded to JPEG first and the HEIC file itself is never published),
-  then three variants are generated — publish (full size), medium
-  (1280px) and thumb (480px).
-- Videos: ffmpeg transcodes a 720p H.264/AAC preview with
-  `-map_metadata -1` (all metadata such as location/comment removed;
-  rotation is applied and cleared), plus `poster` (frame at 1s,
-  passed through the same Fussel GPS cleaning) and `poster_thumb`
-  (480px). A file that fails validation/transcoding is marked
-  `publish_failed`, kept on disk for the host, and never served.
-- Variants are served only via `GET /media/<event>/<token>/<kind>`,
-  authenticated per request (host session or the event's unlock
-  cookie; the 128-bit token is required either way). Video `preview`
-  supports HTTP Range requests. Every mismatch answers 404. The
-  `original` kind is host-only: guest unlock cookies always get 404
-  even for open events. **Originals (photos and videos) contain their
-  original metadata and are only downloadable by the host.**
-- Host can delete an upload (all variants removed at once, original
-  kept) and restore it (variants regenerated). A sweep reconciles
-  published files with the database at startup and after each
-  pipeline run: orphans are removed, missing variants regenerated,
-  and re-uploading changed contents under the same name refreshes
-  the variants via the content-hash manifest.
-- QR page for the host: LAN QR code first (fast on-site uploads),
-  optional public URL QR code when `PUBLIC_BASE_URL` is configured.
-  The event page lists collected photos/videos with thumbnails,
-  task state, and delete/restore/retry controls.
+- **Frontend SPA** (React 19 + Vite, source in `frontend/`, build output
+  tracked in `afterglow/static/` and also rebuilt in the Docker
+  multi-stage build):
+  - `/admin` — password login, event list with photo/video counts and
+    latest upload time, event creation (optional passcode), LAN/public
+    QR codes (public is explicitly marked as unconfigured when
+    `PUBLIC_BASE_URL` is empty), copy links, upload toggle, upload list
+    with thumbnails/uploader/time/status, undoable delete, failed retry,
+    sanitized failure reasons, and host-only original downloads.
+  - `/e/<event_id>` — passcode gate when needed, nickname remembered in
+    the browser, multi-file upload queue with per-file progress and
+    waiting/uploading/processing/done/failed states plus per-file retry,
+    closed-upload notice, masonry gallery (medium for photos, poster +
+    play badge for videos), uploader filter/search, lightbox (publish for
+    photos, preview video playback, keyboard/swipe navigation) and
+    3-second `gallery?since=` polling with new-photo highlight that does
+    not reset scroll position.
+  - `/e/<event_id>/screen` — full-screen mixed photo/video slideshow
+    (6s photo Ken Burns, video to end or 30s max), new uploads jump the
+    queue with a “新照片” badge, persistent LAN/public QR codes, pause /
+    previous / next / hide-UI / fullscreen controls, waiting screen with
+    QRs when empty, bounded DOM for long runs and automatic polling
+    recovery after network loss.
+  - Visual language follows the “余晖” UI direction: dusk ink (#171009),
+    amber accent (#e8833a / #f2b25c), paper text, serif headings and
+    sans body using local/system font stacks only (no external CDN).
+- **API**: contract `/api/v1` (v1.1 T3 endpoints) covers admin
+  login/logout/events/detail/toggle/uploads/delete/restore/retry, guest
+  event info/unlock/gallery pagination+incremental `since`, and the
+  resumable chunk upload protocol. The old Jinja SSR pages and
+  synchronous `/e/<id>/upload` endpoint from the pre-T3 contract were
+  retired when the React pages replaced them.
+- **Media pipeline**:
+  - Photos: location/GPS data is stripped by the vendored Fussel privacy
+    package (allow-list rebuild, image data never re-encoded; HEIC is
+    decoded to JPEG first and the HEIC file itself is never published),
+    then publish (full size), medium (1280px) and thumb (480px) variants
+    are generated.
+  - Videos: ffmpeg transcodes a 720p H.264/AAC preview with metadata
+    cleared (rotation applied and removed), plus `poster` and
+    `poster_thumb`; a failed validation/transcode marks the upload
+    `publish_failed`, keeps the original for the host and never serves
+    it. Photos keep working when ffmpeg/ffprobe or libx264 is missing;
+    video init/complete return 503 `ffmpeg_unavailable` and `/healthz`
+    reports `"ffmpeg"` / `"libx264"` flags.
+  - Resumable chunk uploads with a 4 MiB chunk size, session status for
+    resume, 24h expiry, abort on closing uploads, oversized request
+    bodies rejected before buffering, and durable SQLite-backed task
+    queue with automatic retries (3 attempts) plus host manual retry.
+- **Media auth**: variants are served only through
+  `GET /media/<event>/<token>/<kind>` with per-request host/event-cookie
+  auth; every mismatch returns an identical 404. Video `preview` supports
+  Range requests. `original` is host-only (guest cookies always get 404),
+  including `publish_failed` originals for offline handling; deleted
+  uploads' originals return 404.
+- **Privacy by default**: originals are never statically served; every
+  published variant passes the Fussel privacy allow-list with GPS
+  stripping always on.
 
 ## Known limitations (by design, later milestones)
 
-- **HDR videos** (HLG/PQ) transcoded to SDR preview may look washed
-  out in v1; tone mapping is not implemented.
-- **Live Photo MOV pairing** is not handled yet (decided separately
-  before merging).
-- **No gallery or live wall yet.** Published variants are reachable
-  through the media route and the host's event page; the static
-  gallery (built on Fussel) arrives in T3.
-- No guestbook, moderation queue, ZIP download, or face grouping yet.
-- Docker image build is still unverified on a Docker host; the
-  Dockerfile installs ffmpeg/ffprobe but has not been built on a
-  Docker host yet (tracked for T5 / NAS deployment test). Running
-  locally requires `ffmpeg` and `ffprobe` on `PATH`; `/healthz`
-  reports `"ffmpeg": false` when they are missing, photo uploads keep
+- **Guestbook wall** (F1–F4), **archive**, **ZIP export**, **featured
+  pinning** and **activity statistics** are T4 work; the T3 host page
+  leaves room for the guestbook navigation slot.
+- **HDR videos** (HLG/PQ) transcoded to SDR preview may look washed out
+  in v1; tone mapping is not implemented.
+- **Live Photo MOV pairing** is not handled yet.
+- **Docker image build** (now a multi-stage Node + Python image with
+  ffmpeg) has not been built on a Docker host in this environment;
+  Compose files, the frontend build and the package install path are
+  covered locally, but image build verification remains a T5/release
+  check. Running locally requires `ffmpeg` and `ffprobe` on `PATH`;
+  `/healthz` reports `"ffmpeg": false` when missing, photo uploads keep
   working, and video init/complete return 503 `ffmpeg_unavailable`.
-- Single shared admin password; keep the admin surface on your LAN
-  or behind your own reverse proxy/TLS.
+- Single shared admin password; keep the admin surface on your LAN or
+  behind your own reverse proxy/TLS.
+- Upload/unlock rate limiting is not implemented yet (G6 partial); the
+  chunk body-size bound before buffering is implemented.
 
 ## Quick start
 
@@ -105,13 +106,15 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Then open `http://<your-host>:8000/`, log in with the admin
-password, create an event, and show guests the QR code.
+Then open `http://<your-host>:8000/admin`, log in with the admin
+password, create an event, and show guests the QR code. Guests open
+`/e/<event_id>`; the big screen is `/e/<event_id>/screen`.
 
 Health check: `GET /healthz` returns 200 with
-`{"status": "ok", "ffmpeg": <bool>}` (the boolean reflects whether
-ffmpeg, ffprobe and the libx264 encoder are available; the app still
-starts without them, and the container healthcheck requires true).
+`{"status": "ok", "ffmpeg": <bool>, "libx264": <bool>}` (the booleans
+reflect whether ffmpeg/ffprobe and the libx264 encoder are available;
+the app still starts without them, and the container healthcheck
+requires them to be true).
 
 ## Configuration
 
@@ -127,23 +130,30 @@ starts without them, and the container healthcheck requires true).
 
 ## Development
 
-Requires Python 3.12+, `ffmpeg` and `ffprobe` on `PATH` (with
-libx264), and the editable install so the vendored Fussel privacy
-package is importable.
+Requires Python 3.12+, Node 20+ (for the frontend build), `ffmpeg` and
+`ffprobe` on `PATH` (with libx264), and the editable install so the
+vendored Fussel privacy package is importable.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[test]"
+# Build the SPA into afterglow/static (or use `npm run dev` with the
+# Vite proxy to http://127.0.0.1:8000 while developing):
+cd frontend && npm ci && npm run build && cd ..
 ADMIN_PASSWORD=dev-password uvicorn afterglow.main:app --reload
 pytest -q
 bash scripts/privacy_guard.sh
 ```
 
+The frontend calls only relative `/api/v1` and API-returned `/media`
+URLs. Contract details live in `docs/2026-12-16-接口契约.md` (v1.1).
+
 ## Roadmap
 
-- **T3** static gallery + live wall (Fussel React front end).
-- **T4** guestbook wall + host management (pin, close uploads).
-- **T5** ZIP export, Docker image with ffmpeg, release preparation.
+- **T4** guestbook wall, archive, ZIP export, featured pinning, stats,
+  rate limiting.
+- **T5** release preparation, Docker image build verification and
+  backup guidance.
 
 ## License
 

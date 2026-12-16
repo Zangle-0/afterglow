@@ -12,9 +12,6 @@ license = { text = "Apache-2.0" }
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
-    "python-multipart>=0.0.9",
-    "jinja2>=3.1",
-    "qrcode[pil]>=8.0",
     "Pillow>=13",
     "pillow-heif>=1.0",
 ]
@@ -36,4 +33,4 @@ package-dir = { fussel_privacy = "third-party/fussel/privacy" }
 packages = ["afterglow", "fussel_privacy"]
 
 [tool.setuptools.package-data]
-afterglow = ["templates/*.html"]
+afterglow = ["static/*", "static/assets/*"]

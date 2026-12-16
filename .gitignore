@@ -37,3 +37,11 @@ demo/
 # Python packaging artifacts
 build/
 *.egg-info/
+
+# Frontend dependency tree (build output in afterglow/static is tracked
+# so a clean checkout can serve the SPA and run tests immediately)
+frontend/node_modules/
+
+# Frontend build artifacts and dependencies
+frontend/node_modules/
+frontend/dist/

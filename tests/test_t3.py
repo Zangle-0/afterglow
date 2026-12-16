@@ -875,6 +875,51 @@ def test_large_chunk_upload_interrupt_resume(env):
     assert not partial.exists()
 
 
+def test_frontend_spa_routes_and_retired_legacy_endpoints(env):
+    client, settings = env
+    login_api(client)
+    event = create_event_api(client, "SPA")
+    event_id = event["id"]
+
+    root = client.get("/", follow_redirects=False)
+    assert root.status_code == 303
+    assert root.headers["location"] == "/admin"
+
+    for path in (
+        "/admin",
+        "/admin/login",
+        f"/admin/events/{event_id}",
+        f"/e/{event_id}",
+        f"/e/{event_id}/screen",
+    ):
+        shell = client.get(path)
+        assert shell.status_code == 200, (path, shell.text[:200])
+        assert "text/html" in shell.headers["content-type"]
+        assert '<div id="root"></div>' in shell.text
+
+    # Built asset referenced by the shell is served by FastAPI.
+    import re
+
+    match = re.search(r'src="(/assets/[^"]+\.js)"', client.get("/admin").text)
+    assert match is not None
+    asset = client.get(match.group(1))
+    assert asset.status_code == 200
+    assert "javascript" in asset.headers["content-type"]
+
+    # Section 4 SSR endpoints and the synchronous upload route are retired.
+    retired = [
+        ("post", f"/e/{event_id}/upload"),
+        ("post", f"/e/{event_id}/unlock"),
+        ("post", "/admin/login"),
+        ("post", "/admin/events"),
+        ("post", f"/admin/events/{event_id}/toggle-upload"),
+        ("post", f"/admin/events/{event_id}/uploads/1/delete"),
+    ]
+    for method, path in retired:
+        resp = getattr(client, method)(path)
+        assert resp.status_code in (404, 405), (path, resp.status_code)
+
+
 def test_chunk_body_limit_blocks_before_reading_stream():
     called = False
 

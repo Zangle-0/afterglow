@@ -27,6 +27,7 @@ from afterglow.db import (
     Database,
 )
 from afterglow.main import create_app
+from support import api_create_event, api_login, upload_path
 
 
 # -- helpers ----------------------------------------------------------
@@ -177,33 +178,29 @@ def env(tmp_path, monkeypatch):
 
 
 def login(client: TestClient) -> None:
-    resp = client.post("/admin/login", data={"password": "test-admin-password"})
-    assert resp.status_code == 200
+    api_login(client)
 
 
 def create_event(client: TestClient, name="Dinner", passcode="") -> str:
-    resp = client.post(
-        "/admin/events",
-        data={"name": name, "passcode": passcode},
-        follow_redirects=False,
-    )
-    assert resp.status_code == 303
-    return resp.headers["location"].rsplit("/", 1)[-1]
+    return api_create_event(client, name=name, passcode=passcode)
 
 
 def upload_raw(
     client: TestClient,
     event_id: str,
-    path: Path,
+    path,
     *,
     filename: str | None = None,
     ctype: str = "video/mp4",
     nickname: str = "Alex",
 ):
-    return client.post(
-        f"/e/{event_id}/upload",
-        files={"file": (filename or path.name, path.read_bytes(), ctype)},
-        data={"nickname": nickname},
+    return upload_path(
+        client,
+        event_id,
+        path,
+        filename=filename,
+        ctype=ctype,
+        nickname=nickname,
     )
 
 
@@ -632,10 +629,10 @@ def test_delete_video_removes_all_variants_and_sweep_orphans(env, tmp_path):
     published_dir = settings.data_dir / "events" / event_id / "published" / str(row["id"])
     assert len(list(published_dir.iterdir())) == 3
 
-    client.post(
-        f"/admin/events/{event_id}/uploads/{row['id']}/delete",
-        follow_redirects=False,
+    deleted = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{row['id']}/delete"
     )
+    assert deleted.status_code == 200
     for kind in ("preview", "poster", "poster_thumb"):
         assert client.get(media_url(event_id, token, kind)).status_code == 404
     assert not published_dir.exists() or list(published_dir.iterdir()) == []
@@ -670,8 +667,10 @@ def test_transcode_failure_visible_to_host(env, tmp_path):
         assert resp.json()["published"] is False
         row = Database(settings.db_path).get_upload(resp.json()["upload_id"])
         assert row["status"] == "publish_failed"
-        page = client.get(f"/admin/events/{event_id}")
-        assert "publish_failed" in page.text
+        listing = client.get(f"/api/v1/admin/events/{event_id}/uploads").json()
+        failed = next(item for item in listing["uploads"] if item["id"] == row["id"])
+        assert failed["status"] == "publish_failed"
+        assert failed["failure_reason"]
     else:
         assert resp.status_code == 400
 
@@ -684,11 +683,7 @@ def test_failed_task_retries_twice_then_host_retry_recovers(env):
     login(client)
     event_id = create_event(client)
     broken = b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9"
-    resp = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("broken.jpg", broken, "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    resp = upload_raw(client, event_id, broken, filename="broken.jpg", ctype="image/jpeg")
     assert resp.status_code == 200
     body = resp.json()
     assert body["published"] is False
@@ -701,19 +696,20 @@ def test_failed_task_retries_twice_then_host_retry_recovers(env):
     assert tasks[0]["attempts"] == 3  # initial try + 2 retries
     assert row["status"] == "publish_failed"
 
-    page = client.get(f"/admin/events/{event_id}")
-    assert "publish_failed" in page.text
-    assert "task: failed" in page.text
-    assert f"/uploads/{row['id']}/retry" in page.text
+    listing = client.get(f"/api/v1/admin/events/{event_id}/uploads").json()
+    failed = next(item for item in listing["uploads"] if item["id"] == row["id"])
+    assert failed["status"] == "publish_failed"
+    assert failed["task_state"] == "failed"
+    assert failed["failure_reason"]
 
     # Host can retry manually after fixing the original bytes.
     original = settings.data_dir / row["stored_path"]
     original.write_bytes(jpeg_bytes())
     retry = client.post(
-        f"/admin/events/{event_id}/uploads/{row['id']}/retry",
-        follow_redirects=False,
+        f"/api/v1/admin/events/{event_id}/uploads/{row['id']}/retry"
     )
-    assert retry.status_code == 303
+    assert retry.status_code == 200
+    assert retry.json()["task_state"] == "queued"
     assert wait_until(
         lambda: db.get_upload(row["id"])["task_state"] == "done", timeout=15
     )
@@ -727,11 +723,7 @@ def test_upload_status_endpoint_shape_and_errors(env):
     login(client)
     event_id = create_event(client)
     other_event = create_event(client, name="Other")
-    resp = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("a.jpg", jpeg_bytes(), "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    resp = upload_raw(client, event_id, jpeg_bytes(), filename="a.jpg", ctype="image/jpeg")
     upload_id = resp.json()["upload_id"]
     status = client.get(f"/api/v1/events/{event_id}/uploads/{upload_id}/status")
     assert status.status_code == 200
@@ -989,7 +981,7 @@ def test_chunk_session_wrong_event_and_closed_and_expired(env, tmp_path):
     assert put_chunk(client, event_id, sid2, 0, b"0123456789").status_code == 200
     partial2 = settings.data_dir / "events" / event_id / "partial" / sid2
     assert partial2.is_dir()
-    client.post(f"/admin/events/{event_id}/toggle-upload")
+    client.post(f"/api/v1/admin/events/{event_id}/toggle-upload")
     assert not partial2.exists()
     assert Database(settings.db_path).get_upload_session(event_id, sid2)["state"] == "aborted"
     aborted_info = client.get(f"/api/v1/events/{event_id}/uploads/{sid2}")
@@ -1030,11 +1022,11 @@ def test_chunk_api_contract_errors_and_shapes(env):
     assert locked.json()["error"]["code"] == "passcode_required"
 
     # Closed event rejects init with 403 uploads_closed.
-    client.post(f"/admin/events/{event_id}/toggle-upload")
+    client.post(f"/api/v1/admin/events/{event_id}/toggle-upload")
     closed = init_upload(client, event_id, "a.jpg", 10)
     assert closed.status_code == 403
     assert closed.json()["error"]["code"] == "uploads_closed"
-    client.post(f"/admin/events/{event_id}/toggle-upload")  # reopen
+    client.post(f"/api/v1/admin/events/{event_id}/toggle-upload")  # reopen
 
     # Empty file and unsupported type at complete.
     s0 = init_upload(client, event_id, "empty.bin", 0).json()["session_id"]
@@ -1092,8 +1084,6 @@ def test_healthz_false_and_video_blocked_when_libx264_missing(
     resp = client.get("/healthz")
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok", "ffmpeg": False, "libx264": False}
-    page = client.get(f"/admin/events/{event_id}")
-    assert "libx264 encoder is not available" in page.text
     refused = init_upload(client, event_id, "clip.mp4", 10)
     assert refused.status_code == 503
     assert refused.json()["error"]["code"] == "ffmpeg_unavailable"
@@ -1136,11 +1126,7 @@ def test_original_download_host_only(env):
     login(client)
     event_id = create_event(client)
     payload = jpeg_bytes()
-    resp = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("a.jpg", payload, "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    resp = upload_raw(client, event_id, payload, filename="a.jpg", ctype="image/jpeg")
     assert resp.status_code == 200
     db = Database(settings.db_path)
     row = db.get_upload(resp.json()["upload_id"])
@@ -1162,30 +1148,29 @@ def test_original_download_host_only(env):
 
     # Passcode event: guest locked -> 404, unlocked -> 404, host -> 200.
     locked_event = create_event(client, name="Locked", passcode="open-sesame")
-    resp2 = client.post(
-        f"/e/{locked_event}/upload",
-        files={"file": ("b.jpg", payload, "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    resp2 = upload_raw(client, locked_event, payload, filename="b.jpg", ctype="image/jpeg")
     row2 = db.get_upload(resp2.json()["upload_id"])
     locked_url = media_url(locked_event, row2["media_token"], "original")
     guest2 = TestClient(create_app(settings))
     assert guest2.get(locked_url).status_code == 404
-    guest2.post(f"/e/{locked_event}/unlock", data={"passcode": "open-sesame"})
+    unlocked = guest2.post(
+        f"/api/v1/events/{locked_event}/unlock", json={"passcode": "open-sesame"}
+    )
+    assert unlocked.status_code == 204
     assert guest2.get(locked_url).status_code == 404
     assert client.get(locked_url).status_code == 200
 
     # Deleted uploads: original 404 for host; restored upload works again.
-    client.post(
-        f"/admin/events/{event_id}/uploads/{row['id']}/delete",
-        follow_redirects=False,
+    deleted = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{row['id']}/delete"
     )
+    assert deleted.status_code == 200
     assert client.get(url).status_code == 404
     assert guest.get(url).status_code == 404
-    client.post(
-        f"/admin/events/{event_id}/uploads/{row['id']}/restore",
-        follow_redirects=False,
+    restored = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{row['id']}/restore"
     )
+    assert restored.status_code == 200
     assert client.get(url).status_code == 200
 
 
@@ -1301,24 +1286,12 @@ def test_upload_status_anti_enumeration_guest_vs_host(env):
     event_id = create_event(client)
     locked = create_event(client, name="Locked", passcode="open-sesame")
     payload = jpeg_bytes()
-    active = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("a.jpg", payload, "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    active = upload_raw(client, event_id, payload, filename="a.jpg", ctype="image/jpeg")
     active_id = active.json()["upload_id"]
-    locked_upload = client.post(
-        f"/e/{locked}/upload",
-        files={"file": ("b.jpg", payload, "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    locked_upload = upload_raw(client, locked, payload, filename="b.jpg", ctype="image/jpeg")
     locked_id = locked_upload.json()["upload_id"]
     broken = b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9"
-    failed = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("broken.jpg", broken, "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    failed = upload_raw(client, event_id, broken, filename="broken.jpg", ctype="image/jpeg")
     failed_id = failed.json()["upload_id"]
     db = Database(settings.db_path)
     assert db.get_upload(failed_id)["status"] == "publish_failed"
@@ -1345,10 +1318,10 @@ def test_upload_status_anti_enumeration_guest_vs_host(env):
         f"/api/v1/events/{event_id}/uploads/{failed_id}/status"
     ).json()["status"] == "publish_failed"
 
-    client.post(
-        f"/admin/events/{event_id}/uploads/{active_id}/delete",
-        follow_redirects=False,
+    deleted_resp = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{active_id}/delete"
     )
+    assert deleted_resp.status_code == 200
     deleted_status_url = (
         f"/api/v1/events/{event_id}/uploads/{active_id}/status"
     )
@@ -1357,7 +1330,10 @@ def test_upload_status_anti_enumeration_guest_vs_host(env):
     assert host_deleted.status_code == 200
     assert host_deleted.json()["status"] == "deleted"
 
-    guest.post(f"/e/{locked}/unlock", data={"passcode": "open-sesame"})
+    unlocked = guest.post(
+        f"/api/v1/events/{locked}/unlock", json={"passcode": "open-sesame"}
+    )
+    assert unlocked.status_code == 204
     assert guest.get(locked_status_url).status_code == 200
 
 
@@ -1558,8 +1534,6 @@ def test_ffmpeg_missing_contract(env, monkeypatch, tmp_path):
         "ffmpeg": False,
         "libx264": video_module.libx264_available(),
     }
-    page = client.get(f"/admin/events/{event_id}")
-    assert "ffmpeg/ffprobe are not available" in page.text
 
     refused_init = init_upload(client, event_id, "clip.mp4", 10)
     assert refused_init.status_code == 503
@@ -1603,17 +1577,13 @@ def test_ffmpeg_missing_contract(env, monkeypatch, tmp_path):
     )
 
 
-def test_admin_retry_api_and_page_guard(env):
+def test_admin_retry_api_guard(env):
     client, settings = env
     login(client)
     event_id = create_event(client)
     other_event = create_event(client, name="Other")
     broken = b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9"
-    failed = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("broken.jpg", broken, "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    failed = upload_raw(client, event_id, broken, filename="broken.jpg", ctype="image/jpeg")
     assert failed.status_code == 200
     assert failed.json()["published"] is False
     upload_id = failed.json()["upload_id"]
@@ -1652,35 +1622,24 @@ def test_admin_retry_api_and_page_guard(env):
     assert again.json()["error"]["code"] == "invalid_state"
 
     tasks_before = len(db.list_tasks(upload_id))
-    page_retry = client.post(
-        f"/admin/events/{event_id}/uploads/{upload_id}/retry",
-        follow_redirects=False,
-    )
-    assert page_retry.status_code == 303
+    again2 = client.post(url)
+    assert again2.status_code == 409
+    assert again2.json()["error"]["code"] == "invalid_state"
     assert len(db.list_tasks(upload_id)) == tasks_before
 
     # A host-deleted failed upload is not retryable (status deleted wins).
     broken2 = b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9"
-    failed2 = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("broken2.jpg", broken2, "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    failed2 = upload_raw(client, event_id, broken2, filename="broken2.jpg", ctype="image/jpeg")
     failed2_id = failed2.json()["upload_id"]
-    client.post(
-        f"/admin/events/{event_id}/uploads/{failed2_id}/delete",
-        follow_redirects=False,
+    deleted = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{failed2_id}/delete"
     )
+    assert deleted.status_code == 200
     deleted_retry = client.post(
         f"/api/v1/admin/events/{event_id}/uploads/{failed2_id}/retry"
     )
     assert deleted_retry.status_code == 409
     assert deleted_retry.json()["error"]["code"] == "invalid_state"
-    page_deleted = client.post(
-        f"/admin/events/{event_id}/uploads/{failed2_id}/retry",
-        follow_redirects=False,
-    )
-    assert page_deleted.status_code == 303
     assert len(db.list_tasks(failed2_id)) == 1
 
 
@@ -1753,11 +1712,7 @@ def test_upload_fields_duration_and_video_taken_at(env, tmp_path):
     assert_preview_metadata_clean(preview)
     assert "creation_time" not in {k.lower() for k in format_tags(preview)}
 
-    photo = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("a.jpg", jpeg_bytes(), "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    photo = upload_raw(client, event_id, jpeg_bytes(), filename="a.jpg", ctype="image/jpeg")
     photo_row = db.get_upload(photo.json()["upload_id"])
     photo_serialized = api.serialize_upload(db, photo_row)
     assert photo_serialized["duration_s"] is None
@@ -1768,11 +1723,7 @@ def test_original_publish_failed_attachment_and_sanitized_filename(env):
     login(client)
     event_id = create_event(client)
     broken = b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9"
-    failed = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("failed photo.jpg", broken, "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    failed = upload_raw(client, event_id, broken, filename="failed photo.jpg", ctype="image/jpeg")
     assert failed.status_code == 200
     assert failed.json()["published"] is False
     db = Database(settings.db_path)
@@ -1802,35 +1753,36 @@ def test_original_publish_failed_attachment_and_sanitized_filename(env):
     assert "evil" in cleaned
     assert "\r" not in cleaned and "\n" not in cleaned
 
-    client.post(
-        f"/admin/events/{event_id}/uploads/{row['id']}/delete",
-        follow_redirects=False,
+    deleted = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{row['id']}/delete"
     )
+    assert deleted.status_code == 200
     assert client.get(url).status_code == 404
 
 
-def test_host_page_links_original_and_auto_refreshes_pending(env):
+def test_host_uploads_api_original_url_and_pending_state(env):
     client, settings = env
     login(client)
     event_id = create_event(client)
-    uploaded = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("a.jpg", jpeg_bytes(), "image/jpeg")},
-        data={"nickname": "Alex"},
+    uploaded = upload_raw(
+        client, event_id, jpeg_bytes(), filename="a.jpg", ctype="image/jpeg"
     ).json()
     db = Database(settings.db_path)
     row = db.get_upload(uploaded["upload_id"])
-    page = client.get(f"/admin/events/{event_id}")
-    assert page.status_code == 200
-    assert "Uploads</h2>" in page.text
-    assert "No uploads yet" not in page.text
-    assert (
-        f'/media/{event_id}/{row["media_token"]}/original' in page.text
-    )
-    assert "Download original" in page.text
-    assert "window.location.reload" not in page.text
 
-    # A processing upload triggers the auto-refresh script.
+    # The React SPA shell is what /admin/events/{id} serves now.
+    shell = client.get(f"/admin/events/{event_id}")
+    assert shell.status_code == 200
+    assert '<div id="root">' in shell.text
+
+    listing = client.get(f"/api/v1/admin/events/{event_id}/uploads").json()["uploads"]
+    active_row = next(item for item in listing if item["id"] == row["id"])
+    assert active_row["original_url"] == (
+        f'/media/{event_id}/{row["media_token"]}/original'
+    )
+    assert active_row["media"]
+
+    # A processing upload is still visible to the host with its original_url.
     stored = settings.data_dir / "events" / event_id / "uploads" / "Alex" / "b.jpg"
     stored.parent.mkdir(parents=True, exist_ok=True)
     stored.write_bytes(jpeg_bytes((1, 2, 3)))
@@ -1846,23 +1798,21 @@ def test_host_page_links_original_and_auto_refreshes_pending(env):
         task_state="processing",
     )
     pending_row = db.get_upload(pending_id)
-    pending_page = client.get(f"/admin/events/{event_id}")
-    assert "window.location.reload" in pending_page.text
-    assert (
+    listing = client.get(f"/api/v1/admin/events/{event_id}/uploads").json()["uploads"]
+    pending = next(item for item in listing if item["id"] == pending_id)
+    assert pending["task_state"] == "processing"
+    assert pending["original_url"] == (
         f'/media/{event_id}/{pending_row["media_token"]}/original'
-        in pending_page.text
     )
+    assert "media" not in pending
 
-    client.post(
-        f"/admin/events/{event_id}/uploads/{row['id']}/delete",
-        follow_redirects=False,
+    deleted = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{row['id']}/delete"
     )
-    deleted_page = client.get(f"/admin/events/{event_id}")
-    assert (
-        f'/media/{event_id}/{row["media_token"]}/original'
-        not in deleted_page.text
-    )
-    assert "Restore" in deleted_page.text
+    assert deleted.status_code == 200
+    assert deleted.json()["status"] == "deleted"
+    assert deleted.json()["original_url"] is None
+    assert "media" not in deleted.json()
 
 
 def test_startup_sweep_defers_missing_video_variants_to_queue(tmp_path):
@@ -1903,31 +1853,26 @@ def test_event_page_lan_only_and_public_qr_modes(env, monkeypatch):
     client, settings = env
     login(client)
     event_id = create_event(client)
-    lan_page = client.get(f"/admin/events/{event_id}")
-    assert "LAN-only" in lan_page.text
-    assert "Public link" not in lan_page.text
-    assert lan_page.text.count('alt="QR code') == 1
+    lan_detail = client.get(f"/api/v1/admin/events/{event_id}").json()
+    assert lan_detail["guest_urls"]["lan"].endswith(f"/e/{event_id}")
+    assert lan_detail["guest_urls"]["public"] == ""
 
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.com/album")
     settings2 = Settings()
     client2 = TestClient(create_app(settings2))
-    client2.post("/admin/login", data={"password": "test-admin-password"})
-    both_page = client2.get(f"/admin/events/{event_id}")
-    assert "Public link" in both_page.text
-    assert "https://example.com/album/e/" + event_id in both_page.text
-    assert both_page.text.count('alt="QR code') == 2
-    assert "LAN-only" not in both_page.text
+    login(client2)
+    both_detail = client2.get(f"/api/v1/admin/events/{event_id}").json()
+    assert both_detail["guest_urls"]["lan"].endswith(f"/e/{event_id}")
+    assert both_detail["guest_urls"]["public"] == (
+        "https://example.com/album/e/" + event_id
+    )
 
 
 def test_admin_home_event_overview_counts_and_latest_upload(env):
     client, settings = env
     login(client)
     event_id = create_event(client)
-    photo = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("a.jpg", jpeg_bytes(), "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    photo = upload_raw(client, event_id, jpeg_bytes(), filename="a.jpg", ctype="image/jpeg")
     assert photo.status_code == 200
     db = Database(settings.db_path)
     stored = settings.data_dir / "events" / event_id / "uploads" / "Alex" / "v.mp4"
@@ -1945,30 +1890,34 @@ def test_admin_home_event_overview_counts_and_latest_upload(env):
         status="processing",
         task_state="processing",
     )
-    home = client.get("/")
-    assert home.status_code == 200
-    assert "2 upload(s)" in home.text
-    assert "1 photo(s), 1 video(s)" in home.text
-    assert "last upload 20" in home.text
+    listing = client.get("/api/v1/admin/events")
+    assert listing.status_code == 200
+    event = next(item for item in listing.json()["events"] if item["id"] == event_id)
+    assert event["upload_count"] == 2
+    assert event["photo_count"] == 1
+    assert event["video_count"] == 1
+    assert event["last_upload_at"] and event["last_upload_at"].startswith("20")
 
 
-def test_guest_upload_page_batch_states_retry_and_closed(env):
+def test_guest_upload_page_spa_and_closed_upload_rejection(env):
     client, settings = env
     login(client)
     event_id = create_event(client)
     page = client.get(f"/e/{event_id}")
     assert page.status_code == 200
-    assert 'id="files"' in page.text and "multiple" in page.text
-    assert "createFileRow" in page.text
-    assert "Waiting…" in page.text
-    assert "Processing…" in page.text
-    assert "upload-retry" in page.text
-    assert "on the wall" in page.text
+    assert '<div id="root">' in page.text
+    # Both guest routes serve the same React SPA shell.
+    screen = client.get(f"/e/{event_id}/screen")
+    assert screen.status_code == 200
+    assert '<div id="root">' in screen.text
 
-    client.post(f"/admin/events/{event_id}/toggle-upload")
-    closed = client.get(f"/e/{event_id}")
-    assert "Uploads are closed for this event" in closed.text
-    assert "createFileRow" not in closed.text
+    closed = client.post(f"/api/v1/admin/events/{event_id}/toggle-upload")
+    assert closed.status_code == 200
+    info = client.get(f"/api/v1/events/{event_id}").json()
+    assert info["upload_open"] is False
+    refused = init_upload(client, event_id, "a.jpg", 10)
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == "uploads_closed"
 
 
 def test_failed_upload_error_reason_visible_to_host(env):
@@ -1976,11 +1925,7 @@ def test_failed_upload_error_reason_visible_to_host(env):
     login(client)
     event_id = create_event(client)
     broken = b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9"
-    resp = client.post(
-        f"/e/{event_id}/upload",
-        files={"file": ("broken.jpg", broken, "image/jpeg")},
-        data={"nickname": "Alex"},
-    )
+    resp = upload_raw(client, event_id, broken, filename="broken.jpg", ctype="image/jpeg")
     assert resp.status_code == 200
     assert resp.json()["published"] is False
     db = Database(settings.db_path)
@@ -1988,8 +1933,11 @@ def test_failed_upload_error_reason_visible_to_host(env):
     task = db.list_tasks(upload_id)[-1]
     assert task["last_error"]
     assert task["last_error"] != "publish_failed"
-    page = client.get(f"/admin/events/{event_id}")
-    assert task["last_error"][:20] in page.text
+    listing = client.get(f"/api/v1/admin/events/{event_id}/uploads").json()["uploads"]
+    row = next(item for item in listing if item["id"] == upload_id)
+    assert row["failure_reason"]
+    assert "Processing failed." != row["failure_reason"]
+    assert str(settings.data_dir) not in row["failure_reason"]
 
 
 def test_poster_short_clip_uses_midpoint(tmp_path):

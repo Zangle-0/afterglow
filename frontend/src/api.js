@@ -1,0 +1,222 @@
+// Thin fetch wrapper around the /api/v1 contract. Only relative paths are
+// used so the same build works under Vite's dev proxy and same-origin prod.
+
+export class ApiError extends Error {
+  constructor(status, code, message, details = null) {
+    super(message || code || `HTTP ${status}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code || "request_failed";
+    this.details = details;
+  }
+}
+
+async function parseResponse(res) {
+  if (res.status === 204) return null;
+  const text = await res.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { message: text };
+  }
+}
+
+export async function apiRequest(path, options = {}) {
+  const { method = "GET", json, body, headers = {}, signal } = options;
+  const init = {
+    method,
+    credentials: "same-origin",
+    headers: { ...headers },
+    signal,
+  };
+  if (json !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(json);
+  } else if (body !== undefined) {
+    init.body = body;
+  }
+  let res;
+  try {
+    res = await fetch(path, init);
+  } catch (err) {
+    if (err && err.name === "AbortError") throw err;
+    throw new ApiError(0, "network_error", "网络连接失败，请检查网络后重试");
+  }
+  const data = await parseResponse(res);
+  if (!res.ok) {
+    const error = data && data.error ? data.error : null;
+    throw new ApiError(
+      res.status,
+      error && error.code ? error.code : "request_failed",
+      error && error.message ? error.message : data && data.message ? data.message : `HTTP ${res.status}`,
+      error || data
+    );
+  }
+  return data;
+}
+
+// -- admin ------------------------------------------------------------
+
+export function adminLogin(password) {
+  return apiRequest("/api/v1/admin/login", {
+    method: "POST",
+    json: { password },
+  });
+}
+
+export function adminLogout() {
+  return apiRequest("/api/v1/admin/logout", { method: "POST" });
+}
+
+export function adminListEvents() {
+  return apiRequest("/api/v1/admin/events");
+}
+
+export function adminCreateEvent(name, passcode = "") {
+  const body = { name };
+  if (passcode) body.passcode = passcode;
+  return apiRequest("/api/v1/admin/events", { method: "POST", json: body });
+}
+
+export function adminGetEvent(eventId) {
+  return apiRequest(`/api/v1/admin/events/${encodeURIComponent(eventId)}`);
+}
+
+export function adminToggleUpload(eventId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/toggle-upload`,
+    { method: "POST" }
+  );
+}
+
+export async function adminListUploads(eventId) {
+  const all = [];
+  let cursor = null;
+  // Follow the contract's cursor pagination until every host-visible upload
+  // (including deleted and failed rows) has been collected.
+  for (let guard = 0; guard < 200; guard += 1) {
+    const params = new URLSearchParams({ limit: "500" });
+    if (cursor !== null) params.set("cursor", String(cursor));
+    const page = await apiRequest(
+      `/api/v1/admin/events/${encodeURIComponent(eventId)}/uploads?${params.toString()}`
+    );
+    all.push(...(page.uploads || []));
+    cursor = page.next_cursor;
+    if (cursor === null || cursor === undefined) break;
+  }
+  return all;
+}
+
+export function adminDeleteUpload(eventId, uploadId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/uploads/${uploadId}/delete`,
+    { method: "POST" }
+  );
+}
+
+export function adminRestoreUpload(eventId, uploadId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/uploads/${uploadId}/restore`,
+    { method: "POST" }
+  );
+}
+
+export function adminRetryUpload(eventId, uploadId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/uploads/${uploadId}/retry`,
+    { method: "POST" }
+  );
+}
+
+// -- guest ------------------------------------------------------------
+
+export function guestGetEvent(eventId) {
+  return apiRequest(`/api/v1/events/${encodeURIComponent(eventId)}`);
+}
+
+export function guestUnlock(eventId, passcode) {
+  return apiRequest(`/api/v1/events/${encodeURIComponent(eventId)}/unlock`, {
+    method: "POST",
+    json: { passcode },
+  });
+}
+
+export async function guestGetGallery(eventId, { since, cursor, limit = 100 } = {}) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (since !== undefined && since !== null) params.set("since", String(since));
+  if (cursor !== undefined && cursor !== null) params.set("cursor", String(cursor));
+  return apiRequest(
+    `/api/v1/events/${encodeURIComponent(eventId)}/gallery?${params.toString()}`
+  );
+}
+
+export async function guestGetAllGallery(eventId) {
+  const all = [];
+  let cursor = null;
+  for (let guard = 0; guard < 200; guard += 1) {
+    const page = await guestGetGallery(eventId, { cursor, limit: 200 });
+    all.push(...(page.uploads || []));
+    cursor = page.next_cursor;
+    if (cursor === null || cursor === undefined) break;
+  }
+  return all;
+}
+
+export async function guestGetGallerySince(eventId, since) {
+  const all = [];
+  let cursor = null;
+  for (let guard = 0; guard < 50; guard += 1) {
+    const params = new URLSearchParams({ limit: "200" });
+    params.set("since", String(since));
+    if (cursor !== null) params.set("cursor", String(cursor));
+    const page = await apiRequest(
+      `/api/v1/events/${encodeURIComponent(eventId)}/gallery?${params.toString()}`
+    );
+    all.push(...(page.uploads || []));
+    cursor = page.next_cursor;
+    if (cursor === null || cursor === undefined) break;
+  }
+  return all;
+}
+
+export function guestUploadInit(eventId, { filename, total_size, nickname }) {
+  return apiRequest(`/api/v1/events/${encodeURIComponent(eventId)}/uploads/init`, {
+    method: "POST",
+    json: { filename, total_size, nickname },
+  });
+}
+
+export function guestUploadSession(eventId, sessionId) {
+  return apiRequest(
+    `/api/v1/events/${encodeURIComponent(eventId)}/uploads/${encodeURIComponent(sessionId)}`
+  );
+}
+
+export function guestUploadChunk(eventId, sessionId, index, blob) {
+  return apiRequest(
+    `/api/v1/events/${encodeURIComponent(eventId)}/uploads/${encodeURIComponent(sessionId)}/chunks/${index}`,
+    {
+      method: "PUT",
+      body: blob,
+      headers: { "Content-Type": "application/octet-stream" },
+    }
+  );
+}
+
+export function guestUploadComplete(eventId, sessionId) {
+  return apiRequest(
+    `/api/v1/events/${encodeURIComponent(eventId)}/uploads/${encodeURIComponent(sessionId)}/complete`,
+    { method: "POST" }
+  );
+}
+
+export function guestUploadStatus(eventId, uploadId) {
+  return apiRequest(
+    `/api/v1/events/${encodeURIComponent(eventId)}/uploads/${uploadId}/status`
+  );
+}
+
+export function healthz() {
+  return apiRequest("/healthz");
+}

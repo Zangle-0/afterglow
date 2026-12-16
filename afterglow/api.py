@@ -129,7 +129,11 @@ def human_failure_reason(raw: str | None) -> str:
         return "The HEIC photo could not be decoded."
     if "location cleaning refused" in text:
         return "The photo could not be cleaned of location data."
-    if "does not decode" in text or "unrecognised image type" in text:
+    if (
+        "does not decode" in text
+        or "unrecognised image type" in text
+        or "cannot identify image" in text
+    ):
         return "The image file is damaged or unsupported."
     if "original unreadable" in text:
         return "The original file could not be read."
