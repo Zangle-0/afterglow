@@ -16,6 +16,8 @@ import hmac
 import os
 import secrets
 
+ADMIN_COOKIE = "pa_admin"
+
 # ~128 bits of entropy: event ids must not be enumerable.
 EVENT_ID_BYTES = 16
 

@@ -54,6 +54,13 @@ def _ffmpeg_has_libx264() -> bool:
     return False
 
 
+def libx264_available() -> bool:
+    """Whether the ffmpeg binary is present and provides the libx264 encoder."""
+    if shutil.which("ffmpeg") is None:
+        return False
+    return _ffmpeg_has_libx264()
+
+
 def missing_media_tools() -> list[str]:
     missing = [
         tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None

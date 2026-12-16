@@ -278,11 +278,31 @@ class Database:
                 " THEN 1 ELSE 0 END), 0) AS photo_count,"
                 " COALESCE(SUM(CASE WHEN u.kind = 'video' THEN 1 ELSE 0 END), 0)"
                 " AS video_count,"
+                " COALESCE(SUM(CASE WHEN u.status = ? THEN 1 ELSE 0 END), 0)"
+                " AS failed_count,"
                 " MAX(u.created_at) AS last_upload_at"
                 " FROM events e LEFT JOIN uploads u ON u.event_id = e.id"
-                " GROUP BY e.id ORDER BY e.created_at DESC"
+                " GROUP BY e.id ORDER BY e.created_at DESC",
+                (STATUS_PUBLISH_FAILED,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def get_event_overview(self, event_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT e.*, COUNT(u.id) AS upload_count,"
+                " COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND u.kind != 'video'"
+                " THEN 1 ELSE 0 END), 0) AS photo_count,"
+                " COALESCE(SUM(CASE WHEN u.kind = 'video' THEN 1 ELSE 0 END), 0)"
+                " AS video_count,"
+                " COALESCE(SUM(CASE WHEN u.status = ? THEN 1 ELSE 0 END), 0)"
+                " AS failed_count,"
+                " MAX(u.created_at) AS last_upload_at"
+                " FROM events e LEFT JOIN uploads u ON u.event_id = e.id"
+                " WHERE e.id = ? GROUP BY e.id",
+                (STATUS_PUBLISH_FAILED, event_id),
+            ).fetchone()
+        return dict(row) if row else None
 
     def set_upload_open(self, event_id: str, open_: bool) -> None:
         with self._connect() as conn:
@@ -351,6 +371,53 @@ class Database:
                 (event_id,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def list_uploads_page(
+        self,
+        event_id: str,
+        *,
+        cursor: int | None = None,
+        since: int | None = None,
+        limit: int = 100,
+        only_published: bool = False,
+    ) -> tuple[list[dict], int | None]:
+        """Cursor-paginated uploads ordered by id ascending.
+
+        Cursor and since are both upload-id lower bounds (id > bound).
+        Returns (uploads, next_cursor); next_cursor is None when there
+        are no more rows.
+        """
+        clauses = ["event_id = ?"]
+        params: list = [event_id]
+        bounds = [value for value in (cursor, since) if value is not None]
+        if bounds:
+            clauses.append("id > ?")
+            params.append(max(bounds))
+        if only_published:
+            clauses.append("status = ?")
+            clauses.append("task_state = ?")
+            params.extend([STATUS_ACTIVE, UPLOAD_TASK_DONE])
+        sql = (
+            "SELECT * FROM uploads WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY id ASC LIMIT ?"
+        )
+        params.append(limit + 1)
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        next_cursor = int(rows[-1]["id"]) if has_more and rows else None
+        return [dict(r) for r in rows], next_cursor
+
+    def get_last_task_error(self, upload_id: int) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT last_error FROM tasks WHERE upload_id = ?"
+                " AND last_error IS NOT NULL ORDER BY id DESC LIMIT 1",
+                (upload_id,),
+            ).fetchone()
+        return row["last_error"] if row else None
 
     def count_uploads(self, event_id: str) -> int:
         with self._connect() as conn:

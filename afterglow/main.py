@@ -41,7 +41,7 @@ from .tasks import TaskWorker
 from .uploads import UploadRejected, sanitize_label, store_upload
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
-ADMIN_COOKIE = "pa_admin"
+ADMIN_COOKIE = security.ADMIN_COOKIE
 
 log = logging.getLogger("afterglow.main")
 
@@ -142,6 +142,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok",
             "ffmpeg": not video.missing_media_tools(),
+            "libx264": video.libx264_available(),
         }
 
     # -- admin -------------------------------------------------------

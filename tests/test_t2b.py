@@ -1077,7 +1077,7 @@ def test_healthz_reports_missing_ffmpeg(env, monkeypatch):
     monkeypatch.setattr("afterglow.video.missing_media_tools", lambda: ["ffmpeg", "ffprobe"])
     resp = client.get("/healthz")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "ffmpeg": False}
+    assert resp.json() == {"status": "ok", "ffmpeg": False, "libx264": True}
 
 
 def test_healthz_false_and_video_blocked_when_libx264_missing(
@@ -1091,12 +1091,13 @@ def test_healthz_false_and_video_blocked_when_libx264_missing(
     )
     resp = client.get("/healthz")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "ffmpeg": False}
+    assert resp.json() == {"status": "ok", "ffmpeg": False, "libx264": False}
     page = client.get(f"/admin/events/{event_id}")
     assert "libx264 encoder is not available" in page.text
     refused = init_upload(client, event_id, "clip.mp4", 10)
     assert refused.status_code == 503
     assert refused.json()["error"]["code"] == "ffmpeg_unavailable"
+    assert "libx264" in refused.json()["error"]["message"]
     assert video_module.missing_media_tools() == ["libx264"]
 
 
@@ -1544,11 +1545,19 @@ def test_ffmpeg_missing_contract(env, monkeypatch, tmp_path):
     monkeypatch.setattr(
         "afterglow.video.missing_media_tools", lambda: list(missing)
     )
-    assert client.get("/healthz").json() == {"status": "ok", "ffmpeg": True}
+    assert client.get("/healthz").json() == {
+        "status": "ok",
+        "ffmpeg": True,
+        "libx264": video_module.libx264_available(),
+    }
     missing[:] = ["ffmpeg", "ffprobe"]
     dead = client.get("/healthz")
     assert dead.status_code == 200
-    assert dead.json() == {"status": "ok", "ffmpeg": False}
+    assert dead.json() == {
+        "status": "ok",
+        "ffmpeg": False,
+        "libx264": video_module.libx264_available(),
+    }
     page = client.get(f"/admin/events/{event_id}")
     assert "ffmpeg/ffprobe are not available" in page.text
 

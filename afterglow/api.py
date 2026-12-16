@@ -9,16 +9,17 @@ import logging
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
-from . import sessions
+from . import pipeline, security, sessions
 from . import video as video_module
 from .config import Settings
 from .db import (
     SESSION_ABORTED,
     SESSION_COMPLETED,
     SESSION_OPEN,
+    STATUS_ACTIVE,
     STATUS_DELETED,
     STATUS_PROCESSING,
     STATUS_PUBLISH_FAILED,
@@ -49,7 +50,9 @@ def api_error(
     return JSONResponse({"error": error}, status_code=status_code)
 
 
-def serialize_upload(db: Database, upload: dict) -> dict:
+def serialize_upload(
+    db: Database, upload: dict, *, host: bool = False
+) -> dict:
     duration_s = upload.get("duration_s")
     if upload.get("kind", "photo") == "video" and duration_s is not None:
         duration_s = round(float(duration_s), 1)
@@ -83,6 +86,79 @@ def serialize_upload(db: Database, upload: dict) -> dict:
             )
         if media:
             payload["media"] = media
+    if host:
+        failed = (
+            upload["status"] == STATUS_PUBLISH_FAILED
+            or upload.get("task_state") == UPLOAD_TASK_FAILED
+        )
+        payload["failure_reason"] = (
+            human_failure_reason(db.get_last_task_error(upload["id"]))
+            if failed
+            else None
+        )
+        payload["original_url"] = (
+            f"/media/{upload['event_id']}/{upload['media_token']}/original"
+            if upload["status"] != STATUS_DELETED and upload.get("media_token")
+            else None
+        )
+    return payload
+
+
+def human_failure_reason(raw: str | None) -> str:
+    """Turn an internal pipeline error into a safe, human-readable reason.
+
+    Never passes raw exception text (which may contain server paths or
+    other internal details) through to the host UI.
+    """
+    text = (raw or "").lower()
+    if "libx264" in text or "encoder" in text:
+        return "The video encoder (libx264) is not available on the server."
+    if "ffmpeg/ffprobe not available" in text or "ffmpeg" in text:
+        if "not available" in text:
+            return "Video tools are unavailable on the server."
+        return "The video could not be transcoded."
+    if "ffprobe could not read" in text:
+        return "The video file could not be read."
+    if "no video stream" in text:
+        return "The uploaded file has no video stream."
+    if "video stream has no dimensions" in text:
+        return "The video stream has invalid dimensions."
+    if "poster frame extraction failed" in text:
+        return "A video poster could not be generated."
+    if "heic decode failed" in text:
+        return "The HEIC photo could not be decoded."
+    if "location cleaning refused" in text:
+        return "The photo could not be cleaned of location data."
+    if "does not decode" in text or "unrecognised image type" in text:
+        return "The image file is damaged or unsupported."
+    if "original unreadable" in text:
+        return "The original file could not be read."
+    return "Processing failed."
+
+
+def serialize_event(
+    event: dict,
+    *,
+    include_stats: bool = False,
+    guest_urls: dict | None = None,
+    include_failed_count: bool = False,
+) -> dict:
+    payload = {
+        "id": event["id"],
+        "name": event["name"],
+        "created_at": event["created_at"],
+        "upload_open": bool(event.get("upload_open")),
+        "requires_passcode": bool(event.get("passcode_hash")),
+        "upload_count": int(event.get("upload_count") or 0),
+    }
+    if include_stats:
+        payload["photo_count"] = int(event.get("photo_count") or 0)
+        payload["video_count"] = int(event.get("video_count") or 0)
+        payload["last_upload_at"] = event.get("last_upload_at")
+    if guest_urls is not None:
+        payload["guest_urls"] = guest_urls
+    if include_failed_count:
+        payload["failed_count"] = int(event.get("failed_count") or 0)
     return payload
 
 
@@ -121,6 +197,13 @@ def _looks_like_video(filename: str) -> bool:
     return Path(filename).suffix.lower() in _VIDEO_SUFFIXES
 
 
+def _video_unavailable_message() -> str:
+    missing = video_module.missing_media_tools()
+    if "libx264" in missing and "ffmpeg" not in missing:
+        return "The video encoder (libx264) is not available on the server."
+    return "ffmpeg is not available on the server."
+
+
 def register_api_routes(
     app: FastAPI,
     db: Database,
@@ -129,6 +212,56 @@ def register_api_routes(
     is_admin,
     worker,
 ) -> None:
+    def admin_gate_api(request: Request):
+        if not settings.admin_configured:
+            return api_error(
+                503,
+                "admin_unconfigured",
+                "Admin password is not configured on the server.",
+            )
+        if not is_admin(request):
+            return api_error(401, "unauthorized", "Host login required.")
+        return None
+
+    def guest_urls(request: Request, event_id: str) -> dict:
+        lan = (
+            f"{settings.lan_base_url}/e/{event_id}"
+            if settings.lan_base_url
+            else str(request.base_url).rstrip("/") + f"/e/{event_id}"
+        )
+        public = (
+            f"{settings.public_base_url}/e/{event_id}"
+            if settings.public_base_url
+            else ""
+        )
+        return {"lan": lan, "public": public}
+
+    def parse_pagination(request: Request, *, allow_since: bool = False):
+        params = request.query_params
+
+        def parse_int(name: str, default: int | None = None):
+            raw = params.get(name)
+            if raw is None:
+                return default
+            value = int(raw)
+            if value < 0:
+                raise ValueError
+            return value
+
+        try:
+            cursor = parse_int("cursor")
+            limit = parse_int("limit", 100)
+            since = parse_int("since") if allow_since else None
+        except (TypeError, ValueError):
+            return None, None, None, api_error(
+                400, "invalid_request", "Invalid pagination parameters."
+            )
+        if limit is None or limit < 1:
+            return None, None, None, api_error(
+                400, "invalid_request", "Invalid pagination parameters."
+            )
+        return cursor, since, min(limit, 500), None
+
     def guest_event(request: Request, event_id: str):
         event = db.get_event(event_id)
         if event is None:
@@ -162,6 +295,258 @@ def register_api_routes(
                 403, "uploads_closed", "Uploads are closed for this event."
             )
         return event, session, None
+
+    # -- admin auth --------------------------------------------------
+
+    @app.post("/api/v1/admin/login")
+    async def admin_login(request: Request):
+        if not settings.admin_configured:
+            return api_error(
+                503,
+                "admin_unconfigured",
+                "Admin password is not configured on the server.",
+            )
+        try:
+            raw = await request.json()
+        except Exception:
+            raw = None
+        body = _parse_json_object(raw)
+        if body is None or not isinstance(body.get("password"), str):
+            return api_error(400, "invalid_request", "Invalid request body.")
+        import hmac as _hmac
+
+        if not _hmac.compare_digest(
+            body["password"].encode("utf-8"),
+            settings.admin_password.encode("utf-8"),
+        ):
+            return api_error(401, "invalid_password", "Incorrect password.")
+        response = Response(status_code=204)
+        response.set_cookie(
+            security.ADMIN_COOKIE,
+            security.admin_cookie_value(settings.admin_password),
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    @app.post("/api/v1/admin/logout")
+    def admin_logout():
+        response = Response(status_code=204)
+        response.delete_cookie(security.ADMIN_COOKIE)
+        return response
+
+    # -- admin events -----------------------------------------------
+
+    @app.get("/api/v1/admin/events")
+    def admin_list_events(request: Request):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        events = [
+            serialize_event(event, include_stats=True)
+            for event in db.list_events()
+        ]
+        return {"events": events}
+
+    @app.post("/api/v1/admin/events")
+    async def admin_create_event(request: Request):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        try:
+            raw = await request.json()
+        except Exception:
+            raw = None
+        body = _parse_json_object(raw)
+        if body is None:
+            return api_error(400, "invalid_request", "Invalid request body.")
+        name = body.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return api_error(400, "invalid_name", "Event name is required.")
+        passcode = body.get("passcode", "")
+        if passcode is None:
+            passcode = ""
+        if not isinstance(passcode, str):
+            return api_error(400, "invalid_request", "Invalid request body.")
+        passcode_hash = (
+            security.hash_passcode(passcode) if passcode else None
+        )
+        event = db.create_event(
+            security.new_event_id(), name.strip(), passcode_hash
+        )
+        return JSONResponse(
+            serialize_event(
+                event,
+                include_stats=True,
+                guest_urls=guest_urls(request, event["id"]),
+                include_failed_count=True,
+            ),
+            status_code=201,
+        )
+
+    @app.get("/api/v1/admin/events/{event_id}")
+    def admin_event_detail(request: Request, event_id: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        event = db.get_event_overview(event_id)
+        if event is None:
+            return api_error(404, "not_found", "Not found.")
+        return serialize_event(
+            event,
+            include_stats=True,
+            guest_urls=guest_urls(request, event_id),
+            include_failed_count=True,
+        )
+
+    @app.post("/api/v1/admin/events/{event_id}/toggle-upload")
+    def admin_toggle_upload(request: Request, event_id: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        event = db.get_event(event_id)
+        if event is None:
+            return api_error(404, "not_found", "Not found.")
+        new_open = not bool(event["upload_open"])
+        db.set_upload_open(event_id, new_open)
+        if not new_open:
+            sessions.abort_event_sessions(db, settings.data_dir, event_id)
+        return {"upload_open": new_open}
+
+    @app.get("/api/v1/admin/events/{event_id}/uploads")
+    def admin_list_uploads(request: Request, event_id: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        cursor, _, limit, error = parse_pagination(request)
+        if error is not None:
+            return error
+        rows, next_cursor = db.list_uploads_page(
+            event_id, cursor=cursor, limit=limit
+        )
+        return {
+            "uploads": [
+                serialize_upload(db, upload, host=True) for upload in rows
+            ],
+            "next_cursor": next_cursor,
+        }
+
+    @app.post(
+        "/api/v1/admin/events/{event_id}/uploads/{upload_id}/delete"
+    )
+    def admin_delete_upload(
+        request: Request, event_id: str, upload_id: str
+    ):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        try:
+            parsed_upload_id = int(upload_id)
+        except ValueError:
+            return api_error(400, "invalid_request", "Invalid upload id.")
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        upload = db.get_upload(parsed_upload_id)
+        if upload is None or upload["event_id"] != event_id:
+            return api_error(404, "not_found", "Not found.")
+        pipeline.delete_upload(db, settings.data_dir, parsed_upload_id)
+        return serialize_upload(
+            db, db.get_upload(parsed_upload_id), host=True
+        )
+
+    @app.post(
+        "/api/v1/admin/events/{event_id}/uploads/{upload_id}/restore"
+    )
+    def admin_restore_upload(
+        request: Request, event_id: str, upload_id: str
+    ):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        try:
+            parsed_upload_id = int(upload_id)
+        except ValueError:
+            return api_error(400, "invalid_request", "Invalid upload id.")
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        upload = db.get_upload(parsed_upload_id)
+        if upload is None or upload["event_id"] != event_id:
+            return api_error(404, "not_found", "Not found.")
+        db.set_upload_status(parsed_upload_id, STATUS_ACTIVE)
+        worker.enqueue(
+            parsed_upload_id, f"{upload.get('kind', 'photo')}_pipeline"
+        )
+        worker.wait_for_upload(parsed_upload_id)
+        return serialize_upload(
+            db, db.get_upload(parsed_upload_id), host=True
+        )
+
+    # -- guest event info / unlock / gallery ------------------------
+
+    @app.get("/api/v1/events/{event_id}")
+    def guest_event_info(request: Request, event_id: str):
+        event = db.get_event(event_id)
+        if event is None:
+            return api_error(404, "not_found", "Not found.")
+        return {
+            "id": event["id"],
+            "name": event["name"],
+            "upload_open": bool(event["upload_open"]),
+            "requires_passcode": bool(event.get("passcode_hash")),
+            "unlocked": event_unlocked(request, event),
+            "guest_urls": guest_urls(request, event_id),
+        }
+
+    @app.post("/api/v1/events/{event_id}/unlock")
+    async def guest_unlock(request: Request, event_id: str):
+        event = db.get_event(event_id)
+        if event is None:
+            return api_error(404, "not_found", "Not found.")
+        try:
+            raw = await request.json()
+        except Exception:
+            raw = None
+        body = _parse_json_object(raw)
+        if body is None or not isinstance(body.get("passcode"), str):
+            return api_error(400, "invalid_request", "Invalid request body.")
+        if not security.verify_passcode(
+            body["passcode"], event.get("passcode_hash")
+        ):
+            return api_error(401, "invalid_passcode", "Incorrect passcode.")
+        response = Response(status_code=204)
+        response.set_cookie(
+            security.event_cookie_name(event_id),
+            security.event_cookie_value(
+                settings.admin_password, event_id, event["passcode_hash"]
+            ),
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    @app.get("/api/v1/events/{event_id}/gallery")
+    def guest_gallery(request: Request, event_id: str):
+        event = db.get_event(event_id)
+        if event is None or not event_unlocked(request, event):
+            return api_error(404, "not_found", "Not found.")
+        cursor, since, limit, error = parse_pagination(
+            request, allow_since=True
+        )
+        if error is not None:
+            return error
+        rows, next_cursor = db.list_uploads_page(
+            event_id,
+            cursor=cursor,
+            since=since,
+            limit=limit,
+            only_published=True,
+        )
+        return {
+            "uploads": [serialize_upload(db, upload) for upload in rows],
+            "next_cursor": next_cursor,
+        }
 
     # -- status (polling) -------------------------------------------
 
@@ -231,7 +616,9 @@ def register_api_routes(
         db.set_upload_status(parsed_upload_id, STATUS_PROCESSING)
         task_type = f"{upload.get('kind', 'photo')}_pipeline"
         db.create_task(parsed_upload_id, task_type)
-        payload = serialize_upload(db, db.get_upload(parsed_upload_id))
+        payload = serialize_upload(
+            db, db.get_upload(parsed_upload_id), host=True
+        )
         worker.wake()
         return payload
 
@@ -279,7 +666,7 @@ def register_api_routes(
             return api_error(
                 503,
                 "ffmpeg_unavailable",
-                "ffmpeg is not available on the server.",
+                _video_unavailable_message(),
             )
         session = db.create_upload_session(
             session_id=sessions.new_session_id(),
@@ -467,7 +854,7 @@ def register_api_routes(
                     return api_error(
                         503,
                         "ffmpeg_unavailable",
-                        "ffmpeg is not available on the server.",
+                        _video_unavailable_message(),
                     )
                 if size > settings.max_video_bytes:
                     abort_session()

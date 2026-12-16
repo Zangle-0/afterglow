@@ -46,7 +46,7 @@ def test_healthz(env):
     client, _ = env
     resp = client.get("/healthz")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "ffmpeg": True}
+    assert resp.json() == {"status": "ok", "ffmpeg": True, "libx264": True}
 
 
 def test_admin_requires_login(env):
