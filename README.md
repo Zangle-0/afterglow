@@ -110,7 +110,8 @@ password, create an event, and show guests the QR code.
 
 Health check: `GET /healthz` returns 200 with
 `{"status": "ok", "ffmpeg": <bool>}` (the boolean reflects whether
-ffmpeg and ffprobe are available; the app still starts without them).
+ffmpeg, ffprobe and the libx264 encoder are available; the app still
+starts without them, and the container healthcheck requires true).
 
 ## Configuration
 

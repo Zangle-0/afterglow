@@ -240,6 +240,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else ""
         )
         uploads = db.list_uploads(event_id)
+        missing_tools = video.missing_media_tools()
         return templates.TemplateResponse(
             request,
             "event_qr.html",
@@ -258,7 +259,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "lan_qr": _qr_data_uri(lan_url),
                 "public_url": public_url,
                 "public_qr": _qr_data_uri(public_url) if public_url else "",
-                "ffmpeg_missing": bool(video.missing_media_tools()),
+                "missing_tools": missing_tools,
             },
         )
 

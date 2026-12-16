@@ -1080,6 +1080,26 @@ def test_healthz_reports_missing_ffmpeg(env, monkeypatch):
     assert resp.json() == {"status": "ok", "ffmpeg": False}
 
 
+def test_healthz_false_and_video_blocked_when_libx264_missing(
+    env, monkeypatch, tmp_path
+):
+    client, _ = env
+    login(client)
+    event_id = create_event(client)
+    monkeypatch.setattr(
+        "afterglow.video._ffmpeg_has_libx264", lambda: False
+    )
+    resp = client.get("/healthz")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok", "ffmpeg": False}
+    page = client.get(f"/admin/events/{event_id}")
+    assert "libx264 encoder is not available" in page.text
+    refused = init_upload(client, event_id, "clip.mp4", 10)
+    assert refused.status_code == 503
+    assert refused.json()["error"]["code"] == "ffmpeg_unavailable"
+    assert video_module.missing_media_tools() == ["libx264"]
+
+
 def test_expired_session_swept_on_startup(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")

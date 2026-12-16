@@ -2,11 +2,17 @@
 {% block title %}{{ event.name }} — QR code{% endblock %}
 {% block body %}
 <h1>{{ event.name }}</h1>
-{% if ffmpeg_missing %}
+{% if missing_tools %}
 <div class="card">
+  {% if "ffmpeg" in missing_tools or "ffprobe" in missing_tools %}
   <p><strong>Warning: ffmpeg/ffprobe are not available on this server.</strong>
      Photo uploads still work, but video uploads and previews are disabled
      until ffmpeg is installed and the server is restarted.</p>
+  {% else %}
+  <p><strong>Warning: ffmpeg's libx264 encoder is not available on this server.</strong>
+     Photo uploads still work, but video uploads and previews are disabled
+     until a libx264-enabled ffmpeg is installed and the server is restarted.</p>
+  {% endif %}
 </div>
 {% endif %}
 <p>{{ upload_count }} upload(s) collected so far.

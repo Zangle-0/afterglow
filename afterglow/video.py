@@ -10,6 +10,7 @@ through the authenticated original route.
 
 from __future__ import annotations
 
+import functools
 import json
 import shutil
 import subprocess
@@ -30,8 +31,36 @@ class VideoError(Exception):
     """Video validation or transcoding failed."""
 
 
+@functools.lru_cache(maxsize=1)
+def _ffmpeg_has_libx264() -> bool:
+    """Check that the installed ffmpeg actually provides the libx264 encoder."""
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode != 0:
+        return False
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "libx264":
+            return True
+    return False
+
+
 def missing_media_tools() -> list[str]:
-    return [tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None]
+    missing = [
+        tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None
+    ]
+    if "ffmpeg" not in missing and not _ffmpeg_has_libx264():
+        missing.append("libx264")
+    return missing
 
 
 def _run(args: list[str], *, timeout: int = 600) -> subprocess.CompletedProcess:
