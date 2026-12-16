@@ -28,3 +28,7 @@ venv/
 .idea/
 .vscode/
 HANDOVER.md
+
+# Local working directories (internal docs & discussions, never published)
+docs/
+discuss/
