@@ -449,12 +449,17 @@ def restore_upload(db: Database, data_dir: Path, upload_id: int) -> dict | None:
     return process_upload(db, data_dir, upload_id, force=True)
 
 
-def sweep_event(db: Database, data_dir: Path, event_id: str) -> dict:
+def sweep_event(
+    db: Database, data_dir: Path, event_id: str, *, defer_video: bool = False
+) -> dict:
     """Reconcile one event's published tree with the database.
 
     Files the database does not expect (orphans, temporary leftovers,
     variants of deleted or failed uploads) are removed; active
-    uploads with missing or stale variants are regenerated.
+    uploads with missing or stale variants are regenerated. With
+    defer_video, missing video variants are queued instead of
+    transcoded synchronously (used on startup so large videos do not
+    block availability).
     """
     removed = 0
     regenerated = 0
@@ -482,6 +487,14 @@ def sweep_event(db: Database, data_dir: Path, event_id: str) -> dict:
         if upload["status"] != db_module.STATUS_ACTIVE:
             continue
         if not _variants_present(db, data_dir, upload):
+            if defer_video and upload.get("kind") == "video":
+                pending = any(
+                    task["state"] in ("queued", "running")
+                    for task in db.list_tasks(upload["id"])
+                )
+                if not pending:
+                    db.create_task(upload["id"], "video_pipeline")
+                continue
             result = process_upload(
                 db, data_dir, upload["id"], force=True, sweep_after=False
             )
@@ -497,9 +510,13 @@ def sweep_event(db: Database, data_dir: Path, event_id: str) -> dict:
     return {"removed": removed, "regenerated": regenerated}
 
 
-def sweep_all(db: Database, data_dir: Path) -> None:
+def sweep_all(
+    db: Database, data_dir: Path, *, defer_video: bool = False
+) -> None:
     for event in db.list_events():
         try:
-            sweep_event(db, data_dir, event["id"])
+            sweep_event(
+                db, data_dir, event["id"], defer_video=defer_video
+            )
         except Exception:
             log.exception("startup sweep failed for event %s", event["id"])

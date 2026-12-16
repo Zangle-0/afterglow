@@ -9,8 +9,12 @@
      until ffmpeg is installed and the server is restarted.</p>
 </div>
 {% endif %}
-<p>{{ upload_count }} photo(s) collected so far.
+<p>{{ upload_count }} upload(s) collected so far.
    Uploads are currently <strong>{{ "open" if event.upload_open else "closed" }}</strong>.</p>
+{% if has_pending %}
+<p class="muted">Processing uploads… this page refreshes automatically.</p>
+<script>setTimeout(function () { window.location.reload(); }, 3000);</script>
+{% endif %}
 
 <div class="card qr">
   <h2>Scan to upload (on-site / LAN)</h2>
@@ -33,9 +37,9 @@
 </form>
 
 <div class="card">
-  <h2>Photos</h2>
+  <h2>Uploads</h2>
   {% if failed_count %}
-  <p><strong>{{ failed_count }} photo(s) could not be published safely</strong>
+  <p><strong>{{ failed_count }} upload(s) could not be published safely</strong>
      (status publish_failed). They are kept on disk but never served.</p>
   {% endif %}
   {% if uploads %}
@@ -49,6 +53,10 @@
       — status: {{ u.status }}, task: {{ u.task_state }}
       {% if u.status == "publish_failed" %}(publish_failed: not served){% endif %}
       {% if u.status != "deleted" %}
+      <a href="/media/{{ event.id }}/{{ u.media_token }}/original">Download original</a>
+      {% if u.kind == "video" and u.status == "active" and u.task_state == "done" %}
+      <a href="/media/{{ event.id }}/{{ u.media_token }}/preview">Play preview</a>
+      {% endif %}
       <form method="post" action="/admin/events/{{ event.id }}/uploads/{{ u.id }}/delete" style="display:inline">
         <button type="submit" class="secondary">Delete</button>
       </form>
@@ -67,7 +75,7 @@
     {% endfor %}
   </ul>
   {% else %}
-  <p class="muted">No photos yet.</p>
+  <p class="muted">No uploads yet.</p>
   {% endif %}
 </div>
 <p><a href="/">← All events</a></p>

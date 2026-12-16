@@ -1743,6 +1743,96 @@ def test_original_publish_failed_attachment_and_sanitized_filename(env):
     assert client.get(url).status_code == 404
 
 
+def test_host_page_links_original_and_auto_refreshes_pending(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    uploaded = client.post(
+        f"/e/{event_id}/upload",
+        files={"file": ("a.jpg", jpeg_bytes(), "image/jpeg")},
+        data={"nickname": "Alex"},
+    ).json()
+    db = Database(settings.db_path)
+    row = db.get_upload(uploaded["upload_id"])
+    page = client.get(f"/admin/events/{event_id}")
+    assert page.status_code == 200
+    assert "Uploads</h2>" in page.text
+    assert "No uploads yet" not in page.text
+    assert (
+        f'/media/{event_id}/{row["media_token"]}/original' in page.text
+    )
+    assert "Download original" in page.text
+    assert "window.location.reload" not in page.text
+
+    # A processing upload triggers the auto-refresh script.
+    stored = settings.data_dir / "events" / event_id / "uploads" / "Alex" / "b.jpg"
+    stored.parent.mkdir(parents=True, exist_ok=True)
+    stored.write_bytes(jpeg_bytes((1, 2, 3)))
+    pending_id = db.add_upload(
+        event_id=event_id,
+        uploader_label="Alex",
+        original_filename="b.jpg",
+        stored_path=stored.relative_to(settings.data_dir).as_posix(),
+        size_bytes=stored.stat().st_size,
+        content_type="image/jpeg",
+        sha256="pending",
+        status="processing",
+        task_state="processing",
+    )
+    pending_row = db.get_upload(pending_id)
+    pending_page = client.get(f"/admin/events/{event_id}")
+    assert "window.location.reload" in pending_page.text
+    assert (
+        f'/media/{event_id}/{pending_row["media_token"]}/original'
+        in pending_page.text
+    )
+
+    client.post(
+        f"/admin/events/{event_id}/uploads/{row['id']}/delete",
+        follow_redirects=False,
+    )
+    deleted_page = client.get(f"/admin/events/{event_id}")
+    assert (
+        f'/media/{event_id}/{row["media_token"]}/original'
+        not in deleted_page.text
+    )
+    assert "Restore" in deleted_page.text
+
+
+def test_startup_sweep_defers_missing_video_variants_to_queue(tmp_path):
+    data_dir = tmp_path / "data"
+    db = Database(data_dir / "afterglow.db")
+    event = db.create_event("ev1", "Videos", None)
+    stored = data_dir / "events" / event["id"] / "uploads" / "Alex" / "v.mp4"
+    stored.parent.mkdir(parents=True)
+    stored.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32)
+    upload_id = db.add_upload(
+        event_id=event["id"],
+        uploader_label="Alex",
+        original_filename="v.mp4",
+        stored_path=stored.relative_to(data_dir).as_posix(),
+        size_bytes=stored.stat().st_size,
+        content_type="video/mp4",
+        sha256="video-sha",
+        kind="video",
+        status="active",
+        task_state="done",
+    )
+    assert pipeline.sweep_all(db, data_dir, defer_video=True) is None
+    assert db.list_variants(upload_id) == []
+    tasks = db.list_tasks(upload_id)
+    assert len(tasks) == 1
+    assert tasks[0]["type"] == "video_pipeline"
+    assert tasks[0]["state"] == TASK_QUEUED
+    row = db.get_upload(upload_id)
+    assert row["status"] == "active"
+    assert row["task_state"] == "queued"
+
+    # Repeated sweep must not enqueue duplicate video tasks.
+    pipeline.sweep_all(db, data_dir, defer_video=True)
+    assert len(db.list_tasks(upload_id)) == 1
+
+
 def test_poster_short_clip_uses_midpoint(tmp_path):
     from afterglow import video as video_module
 

@@ -82,11 +82,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="追忆 (afterglow)", docs_url=None, redoc_url=None)
     app.state.settings = settings
     app.state.db = db
+    worker = TaskWorker(db, settings.data_dir)
 
     # Reconcile published files with the database on startup:
-    # orphans out, missing variants regenerated, legacy T1 uploads
-    # published (or marked publish_failed) for the first time.
-    pipeline.sweep_all(db, settings.data_dir)
+    # orphans out, missing photo variants regenerated, legacy T1 uploads
+    # published (or marked publish_failed) for the first time. Missing
+    # video variants are queued so large transcodes do not block startup.
+    pipeline.sweep_all(db, settings.data_dir, defer_video=True)
     sessions.sweep_expired_sessions(db, settings.data_dir)
     missing_tools = video.missing_media_tools()
     if missing_tools:
@@ -126,7 +128,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return f"{base}/e/{event_id}"
         return str(request.base_url).rstrip("/") + f"/e/{event_id}"
 
-    worker = TaskWorker(db, settings.data_dir)
     worker.start()
     app.state.worker = worker
     app.router.on_shutdown.append(worker.stop)
@@ -248,6 +249,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "uploads": uploads,
                 "failed_count": sum(
                     1 for u in uploads if u["status"] == "publish_failed"
+                ),
+                "has_pending": any(
+                    u.get("task_state") in ("queued", "processing")
+                    for u in uploads
                 ),
                 "lan_url": lan_url,
                 "lan_qr": _qr_data_uri(lan_url),

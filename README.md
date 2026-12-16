@@ -87,11 +87,11 @@ What works today:
   gallery (built on Fussel) arrives in T3.
 - No guestbook, moderation queue, ZIP download, or face grouping yet.
 - Docker image build is still unverified on a Docker host; the
-  current Dockerfile does not yet bundle ffmpeg/ffprobe (tracked for
-  T5). Running locally requires `ffmpeg` and `ffprobe` on `PATH`;
-  `/healthz` reports `"ffmpeg": false` when they are missing, photo
-  uploads keep working, and video init/complete return 503
-  `ffmpeg_unavailable`.
+  Dockerfile installs ffmpeg/ffprobe but has not been built on a
+  Docker host yet (tracked for T5 / NAS deployment test). Running
+  locally requires `ffmpeg` and `ffprobe` on `PATH`; `/healthz`
+  reports `"ffmpeg": false` when they are missing, photo uploads keep
+  working, and video init/complete return 503 `ffmpeg_unavailable`.
 - Single shared admin password; keep the admin surface on your LAN
   or behind your own reverse proxy/TLS.
 
