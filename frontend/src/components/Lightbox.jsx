@@ -3,12 +3,11 @@ import {
   avatarColor,
   displayTime,
   formatDateTime,
-  formatDuration,
   initials,
   lightboxImageUrl,
   mediaFor,
 } from "../utils.js";
-import { IconClose, IconNext, IconPrev, IconShield } from "../icons.jsx";
+import { IconClose, IconDownload, IconNext, IconPrev, IconShield } from "../icons.jsx";
 
 export default function Lightbox({ uploads, index, onIndexChange, onClose }) {
   const open = index !== null && index !== undefined && uploads[index];
@@ -78,12 +77,23 @@ export default function Lightbox({ uploads, index, onIndexChange, onClose }) {
       <div className="lb-top">
         <span className="lb-count">
           {index + 1} / {uploads.length}
-          {isVideo ? ` · 视频预览${upload.duration_s ? ` · ${formatDuration(upload.duration_s)}` : ""}` : ""}
+          {isVideo ? " · 视频预览 720p" : ""}
         </span>
         <span className="sp" />
+        {upload.original_url ? (
+          <a
+            className="lb-action"
+            href={upload.original_url}
+            download
+            aria-label="下载原图"
+          >
+            <IconDownload width="16" height="16" />
+            下载原图
+          </a>
+        ) : null}
         <button type="button" onClick={onClose} aria-label="关闭大图">
           <IconClose width="16" height="16" />
-          关闭
+          关闭 ✕
         </button>
       </div>
 
@@ -167,7 +177,7 @@ export default function Lightbox({ uploads, index, onIndexChange, onClose }) {
         </div>
         <span className="priv">
           <IconShield width="13" height="13" />
-          GPS 与元数据已剥离
+          GPS 已剥离 · 原文件主持人可下
         </span>
       </div>
     </div>

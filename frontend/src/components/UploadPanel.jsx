@@ -5,12 +5,37 @@ import { errorMessage, formatBytes, sleep } from "../utils.js";
 import { IconCheck, IconImage, IconRetry, IconUpload, IconVideo } from "../icons.jsx";
 
 const PHOTO_EXT = /\.(heic|heif)$/i;
+const MAX_CONCURRENT = 2;
 
 function previewKind(file) {
   if (file.type.startsWith("image/")) return "image";
   if (file.type.startsWith("video/")) return "video";
   if (PHOTO_EXT.test(file.name)) return "image";
   return "file";
+}
+
+function processingHint(item) {
+  if (!item) return "生成缩略图 · 剥离 GPS…";
+  if (item.kind === "video") return "转 720p 预览…";
+  if (PHOTO_EXT.test(item.name)) return "HEIC 转码 · 剥离 GPS…";
+  return "生成缩略图 · 剥离 GPS…";
+}
+
+function statusLabel(item) {
+  switch (item.status) {
+    case "waiting":
+      return "等待上传";
+    case "uploading":
+      return `上传中 ${item.progress}%`;
+    case "processing":
+      return "处理中";
+    case "done":
+      return "已上墙 ✓";
+    case "failed":
+      return "上传失败";
+    default:
+      return item.status;
+  }
 }
 
 export default function UploadPanel({
@@ -32,7 +57,7 @@ export default function UploadPanel({
   const inputRef = useRef(null);
   const itemsRef = useRef([]);
   const pendingRef = useRef([]);
-  const busyRef = useRef(false);
+  const activeRef = useRef(0);
   const nextIdRef = useRef(0);
   const previewUrlsRef = useRef([]);
   const mountedRef = useRef(true);
@@ -68,11 +93,12 @@ export default function UploadPanel({
           if (data.task_state === "failed" || data.status === "publish_failed") {
             return { status: "failed" };
           }
+          const current = itemsRef.current.find((item) => item.id === localId);
           updateItem(localId, {
             detail:
               data.task_state === "queued"
                 ? "排队处理中…"
-                : "处理中：转码 / 剥离位置信息 / 生成缩略图…",
+                : processingHint(current),
           });
         } catch (err) {
           // Guest status is anti-enumerating: failed and deleted both
@@ -102,7 +128,7 @@ export default function UploadPanel({
       updateItem(id, {
         status: "uploading",
         progress: 0,
-        detail: "准备上传…",
+        detail: "分片续传已开启",
         error: null,
         uploadId: null,
         uploaderLabel: null,
@@ -114,15 +140,16 @@ export default function UploadPanel({
           nickname: item.nickname,
           onProgress: (fraction) => {
             const pct = Math.round(fraction * 100);
-            updateItem(id, { progress: pct, detail: `上传中 ${pct}% · 分片续传已开启` });
+            updateItem(id, { progress: pct });
           },
           onNotice: (message) => updateItem(id, { detail: message }),
         });
         if (!mountedRef.current) return;
+        const current = itemsRef.current.find((entry) => entry.id === id) || item;
         updateItem(id, {
           status: "processing",
           progress: 100,
-          detail: "已收到，正在处理：转码 / 剥离位置信息 / 生成缩略图…",
+          detail: processingHint(current),
           uploadId: upload.id,
           uploaderLabel: upload.uploader_label || item.nickname.trim() || "guest",
         });
@@ -132,7 +159,7 @@ export default function UploadPanel({
           updateItem(id, {
             status: "done",
             progress: 100,
-            detail: "处理完成 · 画廊与大屏都能看到",
+            detail: "画廊与大屏都能看到",
           });
           callbacksRef.current.onUploaded?.(upload);
         } else {
@@ -162,21 +189,22 @@ export default function UploadPanel({
     [eventId, pollUpload, updateItem]
   );
 
-  const drainQueue = useCallback(async () => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    try {
-      while (pendingRef.current.length) {
-        if (!mountedRef.current) break;
+  const drainQueue = useCallback(
+    function drain() {
+      if (!mountedRef.current) return;
+      while (activeRef.current < MAX_CONCURRENT && pendingRef.current.length) {
         const id = pendingRef.current.shift();
         const item = itemsRef.current.find((entry) => entry.id === id);
         if (!item) continue;
-        await runItem(item);
+        activeRef.current += 1;
+        Promise.resolve(runItem(item)).finally(() => {
+          activeRef.current -= 1;
+          if (mountedRef.current) drain();
+        });
       }
-    } finally {
-      busyRef.current = false;
-    }
-  }, [runItem]);
+    },
+    [runItem]
+  );
 
   const addFiles = useCallback(
     (fileList) => {
@@ -192,7 +220,7 @@ export default function UploadPanel({
         nextIdRef.current += 1;
         const kind = previewKind(file);
         let previewUrl = null;
-        if (kind && file.type && (file.type.startsWith("image/") || file.type.startsWith("video/"))) {
+        if (file.type && (file.type.startsWith("image/") || file.type.startsWith("video/"))) {
           try {
             previewUrl = URL.createObjectURL(file);
             previewUrlsRef.current.push(previewUrl);
@@ -209,7 +237,7 @@ export default function UploadPanel({
           previewUrl,
           status: "waiting",
           progress: 0,
-          detail: "等待上传…",
+          detail: "",
           error: null,
           uploadId: null,
           uploaderLabel: null,
@@ -253,6 +281,11 @@ export default function UploadPanel({
     }
   }
 
+  function openMine(item) {
+    const target = item.uploaderLabel || item.nickname.trim() || "guest";
+    callbacksRef.current.onViewMine?.(target);
+  }
+
   if (!uploadOpen) {
     return (
       <section className="panel upload-panel upload-closed" id="upload" aria-label="上传">
@@ -279,17 +312,14 @@ export default function UploadPanel({
         <div>
           <h2>上传照片 / 视频</h2>
           <p className="pd">
-            免注册，填个昵称就能传。处理完成后立刻出现在画廊和大屏。
+            免注册，填个昵称就能传。同时上传 2 个文件，其余自动排队；处理完成后立刻出现在画廊和大屏。
           </p>
         </div>
         {hasDone ? (
           <button
             type="button"
             className="btn btn-ghost btn-small"
-            onClick={() => {
-              const target = doneItem.uploaderLabel || doneItem.nickname.trim() || "guest";
-              callbacksRef.current.onViewMine?.(target);
-            }}
+            onClick={() => openMine(doneItem)}
           >
             去画廊看我的照片
           </button>
@@ -334,7 +364,7 @@ export default function UploadPanel({
             addFiles(event.dataTransfer.files);
           }}
         >
-          <IconUpload width="34" height="34" />
+          <IconUpload width="38" height="38" />
           <p>点击选择照片 / 视频，或拖到这里</p>
           <small>支持 JPG · PNG · HEIC · MP4 / MOV · 可多选</small>
           <small>大文件自动分片续传，断网回来接着传</small>
@@ -356,15 +386,43 @@ export default function UploadPanel({
       {ordered.length ? (
         <ul className="queue" aria-label="上传队列">
           {ordered.map((item) => (
-            <li key={item.id} className={`qitem q-${item.status}`}>
+            <li
+              key={item.id}
+              className={`qitem q-${item.status}`}
+              onClick={item.status === "done" ? () => openMine(item) : undefined}
+              onKeyDown={
+                item.status === "done"
+                  ? (event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        openMine(item);
+                      }
+                    }
+                  : undefined
+              }
+              tabIndex={item.status === "done" ? 0 : undefined}
+              role={item.status === "done" ? "button" : undefined}
+              aria-label={item.status === "done" ? `查看 ${item.name} 在画廊中的位置` : undefined}
+            >
               <div className="qthumb">
+                <span className="qthumb-fallback" aria-hidden="true">
+                  {item.kind === "video" ? (
+                    <IconVideo width="22" height="22" />
+                  ) : (
+                    <IconImage width="22" height="22" />
+                  )}
+                </span>
                 {item.previewUrl && item.kind === "image" ? (
-                  <img src={item.previewUrl} alt="" />
+                  <img
+                    src={item.previewUrl}
+                    alt=""
+                    onError={(event) => {
+                      event.currentTarget.style.display = "none";
+                    }}
+                  />
                 ) : item.previewUrl && item.kind === "video" ? (
                   <video src={item.previewUrl} muted preload="metadata" />
-                ) : (
-                  <IconImage width="22" height="22" />
-                )}
+                ) : null}
                 {item.kind === "video" ? (
                   <span className="qkind">
                     <IconVideo width="12" height="12" />
@@ -380,12 +438,17 @@ export default function UploadPanel({
                   <i style={{ width: `${item.status === "done" || item.status === "processing" ? 100 : item.progress}%` }} />
                 </div>
                 <div className={`qs ${item.status === "done" ? "done" : item.status === "processing" ? "proc" : item.status === "failed" ? "err" : ""}`}>
-                  {item.status === "waiting" ? "等待上传" : null}
-                  {item.status === "uploading" ? `上传中 ${item.progress}%` : null}
-                  {item.status === "processing" ? "处理中" : null}
-                  {item.status === "done" ? "已上墙" : null}
-                  {item.status === "failed" ? "失败" : null}
-                  <span className="qdetail"> · {item.detail}</span>
+                  {item.status === "processing" ? (
+                    <>
+                      处理中
+                      {item.detail ? <span className="qdetail">：{item.detail}</span> : null}
+                    </>
+                  ) : (
+                    <>
+                      {statusLabel(item)}
+                      {item.detail ? <span className="qdetail"> · {item.detail}</span> : null}
+                    </>
+                  )}
                 </div>
               </div>
               <div className="qactions">
@@ -393,9 +456,9 @@ export default function UploadPanel({
                   <button
                     type="button"
                     className="mini-link"
-                    onClick={() => {
-                      const target = item.uploaderLabel || item.nickname.trim() || "guest";
-                      callbacksRef.current.onViewMine?.(target);
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openMine(item);
                     }}
                   >
                     看我的照片
@@ -405,7 +468,10 @@ export default function UploadPanel({
                   <button
                     type="button"
                     className="btn btn-ghost btn-small"
-                    onClick={() => retryItem(item.id)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      retryItem(item.id);
+                    }}
                   >
                     <IconRetry width="14" height="14" />
                     重试

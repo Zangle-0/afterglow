@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   adminCreateEvent,
   adminDeleteUpload,
@@ -16,7 +16,6 @@ import Brand from "../components/Brand.jsx";
 import QrCode from "../components/QrCode.jsx";
 import { useToast } from "../components/Toast.jsx";
 import {
-  IconCheck,
   IconCopy,
   IconDownload,
   IconImage,
@@ -33,9 +32,9 @@ import { Link, useRouter } from "../router.jsx";
 import {
   copyText,
   errorMessage,
-  formatBytes,
+  failureCodeLabel,
   formatDateTime,
-  formatDuration,
+  formatShortTime,
   hostThumbUrl,
   mediaFor,
 } from "../utils.js";
@@ -124,25 +123,6 @@ function HealthBanner({ health }) {
   );
 }
 
-function uploadStatusMeta(upload) {
-  if (upload.status === "deleted") {
-    return { label: "已下架", cls: "muted" };
-  }
-  if (upload.status === "publish_failed" || upload.task_state === "failed") {
-    return { label: "处理失败", cls: "bad" };
-  }
-  if (upload.status === "active" && upload.task_state === "done") {
-    return { label: "已发布", cls: "ok" };
-  }
-  if (upload.task_state === "processing") {
-    return { label: "处理中", cls: "warm" };
-  }
-  if (upload.task_state === "queued") {
-    return { label: "等待处理", cls: "warm" };
-  }
-  return { label: upload.status, cls: "muted" };
-}
-
 function EventListView({
   events,
   loading,
@@ -151,6 +131,8 @@ function EventListView({
   onCreate,
   creating,
   createError,
+  onToggleUpload,
+  busyIds,
 }) {
   const { navigate } = useRouter();
   const [name, setName] = useState("");
@@ -166,6 +148,13 @@ function EventListView({
     }
   };
 
+  const focusCreate = () => {
+    const panel = document.getElementById("create-event");
+    if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    const input = document.getElementById("event-name");
+    if (input) input.focus({ preventScroll: true });
+  };
+
   return (
     <>
       <div className="admin-head">
@@ -174,14 +163,20 @@ function EventListView({
           <h1>活动</h1>
           <p className="lead">创建活动、打开二维码，让宾客扫码上传；每场活动独立保存。</p>
         </div>
-        <button type="button" className="btn btn-ghost btn-small" onClick={onRefresh}>
-          <IconRefresh width="15" height="15" />
-          刷新
-        </button>
+        <div className="admin-head-actions">
+          <button type="button" className="btn btn-main btn-small" onClick={focusCreate}>
+            <IconUpload width="15" height="15" />
+            新建活动
+          </button>
+          <button type="button" className="btn btn-ghost btn-small" onClick={onRefresh}>
+            <IconRefresh width="15" height="15" />
+            刷新
+          </button>
+        </div>
       </div>
 
-      <div className="panel create-panel">
-        <h2>创建活动</h2>
+      <div className="panel create-panel" id="create-event">
+        <h2>新建活动</h2>
         <p className="pd">创建后会立即进入活动详情页，可展示二维码并开始收集照片。</p>
         <form className="create-form" onSubmit={submit}>
           <div className="field">
@@ -239,51 +234,62 @@ function EventListView({
           <div className="event-list">
             {events.map((item) => {
               const failed = Number(item.failed_count || 0);
+              const busy = busyIds.has(item.id);
               return (
-                <Link
+                <article
                   key={item.id}
-                  to={`/admin/events/${encodeURIComponent(item.id)}`}
                   className="event-card panel"
+                  onClick={(event) => {
+                    if (event.target.closest("button,a")) return;
+                    navigate(`/admin/events/${encodeURIComponent(item.id)}`);
+                  }}
                 >
-                  <div className="event-card-top">
-                    <h3>{item.name}</h3>
-                    <span className={`pill ${item.upload_open ? "ok" : "muted"}`}>
-                      {item.upload_open ? "上传开放" : "上传已关闭"}
-                    </span>
+                  <div className="event-card-main">
+                    <Link
+                      to={`/admin/events/${encodeURIComponent(item.id)}`}
+                      className="event-card-title"
+                    >
+                      <h3>{item.name}</h3>
+                    </Link>
+                    <div className="event-card-stats-inline">
+                      <span>
+                        <b>{item.photo_count ?? 0}</b> 照片
+                      </span>
+                      <span>
+                        <b>{item.video_count ?? 0}</b> 视频
+                      </span>
+                      <span className="muted">
+                        最近上传：{item.last_upload_at ? formatDateTime(item.last_upload_at) : "—"}
+                      </span>
+                    </div>
                   </div>
-                  <div className="event-card-stats">
-                    <div>
-                      <b>{item.photo_count ?? 0}</b>
-                      <span>照片</span>
-                    </div>
-                    <div>
-                      <b>{item.video_count ?? 0}</b>
-                      <span>视频</span>
-                    </div>
-                    <div>
-                      <b>{item.upload_count ?? 0}</b>
-                      <span>上传总数</span>
-                    </div>
-                    {failed > 0 ? (
-                      <div className="stat-fail">
-                        <b>{failed}</b>
-                        <span>失败</span>
-                      </div>
+                  {failed > 0 ? (
+                    <span className="pill bad event-failed-badge">{failed} 失败</span>
+                  ) : null}
+                  <div className="event-card-controls">
+                    {item.requires_passcode ? (
+                      <span className="pill warm">
+                        <IconLock width="12" height="12" />
+                        口令
+                      </span>
                     ) : null}
-                  </div>
-                  <div className="event-card-meta">
-                    <span>最近上传：{item.last_upload_at ? formatDateTime(item.last_upload_at) : "—"}</span>
-                    <span>
-                      {item.requires_passcode ? (
-                        <>
-                          <IconLock width="13" height="13" /> 口令保护
-                        </>
-                      ) : (
-                        "免口令"
-                      )}
+                    <span className="muted small-note">
+                      {item.upload_open ? "上传开放" : "已关闭"}
                     </span>
+                    <button
+                      type="button"
+                      className={`sw ${item.upload_open ? "on" : ""}`}
+                      disabled={busy}
+                      aria-label={item.upload_open ? `关闭 ${item.name} 的上传` : `开放 ${item.name} 的上传`}
+                      aria-pressed={Boolean(item.upload_open)}
+                      onClick={() => onToggleUpload(item)}
+                    >
+                      <span className="visually-hidden">
+                        {item.upload_open ? "关闭上传" : "开放上传"}
+                      </span>
+                    </button>
                   </div>
-                </Link>
+                </article>
               );
             })}
           </div>
@@ -301,113 +307,122 @@ function EventListView({
   );
 }
 
-function AdminUploadRow({
-  upload,
-  busy,
-  onDelete,
-  onRestore,
-  onRetry,
-}) {
-  const status = uploadStatusMeta(upload);
+function AdminUploadCard({ upload, busy, onDelete, onRestore, onRetry }) {
   const isVideo = upload.kind === "video";
   const thumbUrl = hostThumbUrl(upload);
   const originalUrl = upload.original_url || null;
-  const canPreview =
-    isVideo && upload.status === "active" && upload.task_state === "done" && mediaFor(upload, "preview");
+  const previewUrl = mediaFor(upload, "preview");
   const isDeleted = upload.status === "deleted";
   const isFailed =
     upload.status === "publish_failed" || upload.task_state === "failed";
+  const isProcessing =
+    !isDeleted &&
+    !isFailed &&
+    ["queued", "processing"].includes(upload.task_state);
+  const failureLabel = failureCodeLabel(upload.failure_code);
 
   return (
-    <article className={`admin-upload-row ${isDeleted ? "is-deleted" : ""}`}>
-      <div className="admin-thumb">
+    <article
+      className={`mitem admin-mitem ${isDeleted ? "is-deleted" : ""} ${
+        isFailed ? "is-failed" : ""
+      }`}
+      title={`${upload.original_filename || ""} · ${upload.uploader_label}`}
+    >
+      <div className="mitem-thumb">
         {thumbUrl && !isDeleted ? (
           <img src={thumbUrl} alt="" loading="lazy" />
         ) : (
           <span className="thumb-placeholder">
-            {isVideo ? <IconVideo width="22" height="22" /> : <IconImage width="22" height="22" />}
+            {isVideo ? <IconVideo width="24" height="24" /> : <IconImage width="24" height="24" />}
           </span>
         )}
-        {isVideo ? (
-          <span className="thumb-kind">
-            <IconPlay width="11" height="11" />
-          </span>
-        ) : null}
       </div>
 
-      <div className="admin-upload-info">
-        <div className="admin-upload-title">
-          <strong title={upload.original_filename}>{upload.original_filename}</strong>
-          <span className="kind-chip">{isVideo ? "视频" : "照片"}</span>
-          <span className={`pill ${status.cls}`}>{status.label}</span>
-        </div>
-        <div className="admin-upload-meta">
-          <span>上传者：{upload.uploader_label}</span>
-          <span>{formatDateTime(upload.created_at)}</span>
-          <span>{formatBytes(upload.size_bytes)}</span>
-          {isVideo && upload.duration_s ? <span>{formatDuration(upload.duration_s)}</span> : null}
-        </div>
-        {isFailed && upload.failure_reason ? (
-          <p className="failure-reason">失败原因：{upload.failure_reason}</p>
-        ) : null}
-        {upload.task_state === "queued" || upload.task_state === "processing" ? (
-          <p className="upload-processing">
-            <span className="mini-spinner" aria-hidden="true" />
-            {upload.task_state === "queued" ? "等待处理队列…" : "正在处理，完成后自动上墙…"}
-          </p>
-        ) : null}
-      </div>
-
-      <div className="admin-upload-actions">
-        {canPreview ? (
-          <a
-            className="btn btn-ghost btn-small"
-            href={mediaFor(upload, "preview")}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <IconPlay width="13" height="13" />
-            预览
-          </a>
-        ) : null}
-        {originalUrl ? (
-          <a className="btn btn-ghost btn-small" href={originalUrl} download>
-            <IconDownload width="14" height="14" />
-            下载原文件
-          </a>
-        ) : null}
-        {isFailed ? (
+      {isDeleted ? (
+        <div className="mitem-overlay deleted">
+          <span className="pill muted">已下架</span>
           <button
             type="button"
-            className="btn btn-ghost btn-small"
-            onClick={() => onRetry(upload)}
-            disabled={busy}
-          >
-            <IconRetry width="14" height="14" />
-            {busy ? "处理中…" : "重试"}
-          </button>
-        ) : null}
-        {isDeleted ? (
-          <button
-            type="button"
-            className="btn btn-main btn-small"
+            className="overlay-btn main"
             onClick={() => onRestore(upload)}
             disabled={busy}
           >
-            <IconCheck width="14" height="14" />
             {busy ? "恢复中…" : "恢复上墙"}
           </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-danger btn-small"
-            onClick={() => onDelete(upload)}
-            disabled={busy}
-          >
-            <IconTrash width="14" height="14" />
-            删除
-          </button>
-        )}
+        </div>
+      ) : isFailed ? (
+        <div className="mitem-overlay failed">
+          <strong>{failureLabel}</strong>
+          <div className="mitem-overlay-actions">
+            <button
+              type="button"
+              className="overlay-btn"
+              onClick={() => onRetry(upload)}
+              disabled={busy}
+            >
+              {busy ? "处理中…" : "重试"}
+            </button>
+            {originalUrl ? (
+              <a className="overlay-btn" href={originalUrl} download>
+                下载原文件
+              </a>
+            ) : null}
+          </div>
+        </div>
+      ) : isProcessing ? (
+        <div className="mitem-overlay processing">
+          <span className="pill warm">
+            <span className="mini-spinner" aria-hidden="true" />
+            {upload.task_state === "queued" ? "等待处理" : "处理中"}
+          </span>
+        </div>
+      ) : (
+        <>
+          {isVideo && previewUrl ? (
+            <a
+              className="mitem-quick preview"
+              href={previewUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="预览"
+              title="预览"
+            >
+              <IconPlay width="12" height="12" />
+              <span className="visually-hidden">预览</span>
+            </a>
+          ) : null}
+          {originalUrl ? (
+            <a
+              className="mitem-quick download"
+              href={originalUrl}
+              download
+              aria-label="下载原文件"
+              title="下载原文件"
+            >
+              <IconDownload width="13" height="13" />
+              <span className="visually-hidden">下载原文件</span>
+            </a>
+          ) : null}
+        </>
+      )}
+
+      {!isDeleted ? (
+        <button
+          type="button"
+          className="del mitem-delete"
+          onClick={() => onDelete(upload)}
+          disabled={busy}
+          aria-label={`删除 ${upload.uploader_label} 的上传`}
+          title="删除"
+        >
+          <IconTrash width="15" height="15" />
+          <span className="visually-hidden">删除</span>
+        </button>
+      ) : null}
+
+      <div className="mb">
+        <span className="mb-user">{upload.uploader_label}</span>
+        <span className="mb-time">{formatShortTime(upload.created_at, true)}</span>
       </div>
     </article>
   );
@@ -585,10 +600,19 @@ function EventDetailView({
   const guestUrls = detail.guest_urls || {};
   const lanUrl = guestUrls.lan || "";
   const publicUrl = guestUrls.public || "";
-  const photoCount = Number(detail.photo_count ?? uploads.filter((item) => item.kind !== "video").length);
-  const videoCount = Number(detail.video_count ?? uploads.filter((item) => item.kind === "video").length);
-  const uploadCount = Number(detail.upload_count ?? uploads.length);
-  const failedCount = Number(detail.failed_count ?? uploads.filter((item) => item.status === "publish_failed").length);
+  const photoCount = Number(
+    detail.photo_count ?? uploads.filter((item) => item.status === "active" && item.kind !== "video").length
+  );
+  const videoCount = Number(detail.video_count ?? 0);
+  const uploadCount = Number(detail.upload_count ?? 0);
+  const failedCount = Number(
+    detail.failed_count ?? uploads.filter((item) => item.status === "publish_failed").length
+  );
+  const uploaderCount = new Set(
+    uploads
+      .filter((item) => item.status !== "deleted")
+      .map((item) => item.uploader_label || "guest")
+  ).size;
   const pendingCount = uploads.filter((item) =>
     ["queued", "processing"].includes(item.task_state)
   ).length;
@@ -644,25 +668,6 @@ function EventDetailView({
 
       <HealthBanner health={health} />
 
-      <div className="statrow host-stats">
-        <div className="stat">
-          <b>{uploadCount}</b>
-          <span>上传总数</span>
-        </div>
-        <div className="stat">
-          <b>{photoCount}</b>
-          <span>照片</span>
-        </div>
-        <div className="stat">
-          <b>{videoCount}</b>
-          <span>视频</span>
-        </div>
-        <div className={`stat ${failedCount > 0 ? "stat-fail" : ""}`}>
-          <b>{failedCount}</b>
-          <span>失败数</span>
-        </div>
-      </div>
-
       <div className="host-grid">
         <section className="panel qr-panel">
           <h2>邀请二维码</h2>
@@ -700,7 +705,7 @@ function EventDetailView({
                 <div className="qr-missing-icon">
                   <IconCopy width="26" height="26" />
                 </div>
-                <b>公网地址未配置</b>
+                <b>公网未配置</b>
                 <span>
                   当前为局域网模式，仅显示局域网二维码。配置 PUBLIC_BASE_URL 后可启用公网通道。
                 </span>
@@ -734,26 +739,11 @@ function EventDetailView({
               </span>
             </button>
           </div>
-          <div className="switch-row">
-            <div className="st">
-              <b>口令保护</b>
-              <span>
-                {detail.requires_passcode
-                  ? "已开启：宾客需输入口令才能进入活动与浏览画廊。"
-                  : "未开启：拿到链接或扫码即可直接进入。"}
-              </span>
-            </div>
-            <span className={`pill ${detail.requires_passcode ? "warm" : "muted"}`}>
-              {detail.requires_passcode ? "已开启" : "未开启"}
-            </span>
-          </div>
           <div className="settings-links">
             <button
               type="button"
               className="btn btn-ghost btn-small"
-              onClick={() =>
-                handleCopy(lanUrl, "局域网链接已复制")
-              }
+              onClick={() => handleCopy(lanUrl, "局域网链接已复制")}
             >
               <IconCopy width="14" height="14" />
               复制局域网链接
@@ -779,9 +769,10 @@ function EventDetailView({
         <section className="panel wide uploads-panel">
           <div className="panel-title-row">
             <div>
-              <h2>管理上传</h2>
+              <h2>管理照片</h2>
               <p className="pd">
                 删除后立即从画廊与大屏下架，可在提示条中撤销恢复；处理失败可重试或下载原文件。
+                共 {uploadCount} 条已发布内容{videoCount ? `（含 ${videoCount} 段视频）` : ""}。
               </p>
             </div>
             <div className="panel-title-meta">
@@ -791,7 +782,7 @@ function EventDetailView({
                   {pendingCount} 个处理中
                 </span>
               ) : null}
-              <span className="muted">{uploads.length} 条</span>
+              <span className="muted">{uploads.length} 条记录</span>
             </div>
           </div>
 
@@ -801,6 +792,21 @@ function EventDetailView({
               <span>失败文件不会出现在画廊，也不会对外提供媒体；原文件已保留，可重试或下载原文件离线处理。</span>
             </div>
           ) : null}
+
+          <div className="statrow three-stats">
+            <div className="stat">
+              <b>{photoCount}</b>
+              <span>照片</span>
+            </div>
+            <div className="stat">
+              <b>{uploaderCount}</b>
+              <span>上传者</span>
+            </div>
+            <div className={`stat ${failedCount > 0 ? "stat-fail" : ""}`}>
+              <b>{failedCount}</b>
+              <span>失败数</span>
+            </div>
+          </div>
 
           {uploadsLoading && !uploads.length ? (
             <div className="gallery-loading">
@@ -816,9 +822,9 @@ function EventDetailView({
               </button>
             </div>
           ) : uploads.length ? (
-            <div className="admin-upload-list">
+            <div className="mgrid admin-mgrid">
               {uploads.map((upload) => (
-                <AdminUploadRow
+                <AdminUploadCard
                   key={upload.id}
                   upload={upload}
                   busy={busyIds.has(upload.id)}
@@ -856,6 +862,7 @@ export default function AdminPage({ eventId = null }) {
   const [eventsError, setEventsError] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
+  const [eventBusyIds, setEventBusyIds] = useState(() => new Set());
 
   const [detail, setDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -1048,7 +1055,6 @@ export default function AdminPage({ eventId = null }) {
 
   const handleRefreshEvents = async () => {
     await loadEvents();
-    if (eventsError) showToast(eventsError);
   };
 
   const handleCreate = async (name, passcode) => {
@@ -1074,6 +1080,42 @@ export default function AdminPage({ eventId = null }) {
       return null;
     } finally {
       if (mountedRef.current) setCreating(false);
+    }
+  };
+
+  const handleToggleEvent = async (eventItem) => {
+    setEventBusyIds((previous) => new Set(previous).add(eventItem.id));
+    try {
+      const result = await adminToggleUpload(eventItem.id);
+      if (!mountedRef.current) return;
+      setEvents((previous) =>
+        previous.map((item) =>
+          item.id === eventItem.id
+            ? { ...item, upload_open: Boolean(result.upload_open) }
+            : item
+        )
+      );
+      showToast(
+        result.upload_open
+          ? `已开放 ${eventItem.name} 的上传`
+          : `已关闭 ${eventItem.name} 的上传，进行中的分片会话已中止`
+      );
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err && err.status === 401) {
+        setAuth("login");
+        setLoginError("登录已失效，请重新登录");
+      } else {
+        showToast(errorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setEventBusyIds((previous) => {
+          const next = new Set(previous);
+          next.delete(eventItem.id);
+          return next;
+        });
+      }
     }
   };
 
@@ -1179,6 +1221,8 @@ export default function AdminPage({ eventId = null }) {
             onCreate={handleCreate}
             creating={creating}
             createError={createError}
+            onToggleUpload={handleToggleEvent}
+            busyIds={eventBusyIds}
           />
         )}
       </main>

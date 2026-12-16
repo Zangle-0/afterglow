@@ -16,7 +16,7 @@ export function ToastProvider({ children }) {
     setToast(null);
   }, []);
 
-  const showToast = useCallback((message, action = null, duration = 4500) => {
+  const showToast = useCallback((message, action = null, duration = 4200) => {
     if (timerRef.current) clearTimeout(timerRef.current);
     setToast({ message, action, id: Date.now() });
     timerRef.current = setTimeout(() => {

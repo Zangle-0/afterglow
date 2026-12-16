@@ -142,20 +142,24 @@ export function guestUnlock(eventId, passcode) {
   });
 }
 
-export async function guestGetGallery(eventId, { since, cursor, limit = 100 } = {}) {
+export async function guestGetGallery(
+  eventId,
+  { since, cursor, limit = 100, uploader } = {}
+) {
   const params = new URLSearchParams({ limit: String(limit) });
   if (since !== undefined && since !== null) params.set("since", String(since));
-  if (cursor !== undefined && cursor !== null) params.set("cursor", String(cursor));
+  else if (cursor !== undefined && cursor !== null) params.set("cursor", String(cursor));
+  if (uploader) params.set("uploader", uploader);
   return apiRequest(
     `/api/v1/events/${encodeURIComponent(eventId)}/gallery?${params.toString()}`
   );
 }
 
-export async function guestGetAllGallery(eventId) {
+export async function guestGetAllGallery(eventId, { uploader } = {}) {
   const all = [];
   let cursor = null;
   for (let guard = 0; guard < 200; guard += 1) {
-    const page = await guestGetGallery(eventId, { cursor, limit: 200 });
+    const page = await guestGetGallery(eventId, { cursor, limit: 200, uploader });
     all.push(...(page.uploads || []));
     cursor = page.next_cursor;
     if (cursor === null || cursor === undefined) break;
@@ -163,19 +167,20 @@ export async function guestGetAllGallery(eventId) {
   return all;
 }
 
-export async function guestGetGallerySince(eventId, since) {
+export async function guestGetGallerySince(eventId, since, uploader) {
   const all = [];
-  let cursor = null;
+  // Contract v1.2: cursor and since are mutually exclusive; since wins.
+  // For incremental pagination feed each page's next_cursor back as since.
+  let sinceBound = since;
   for (let guard = 0; guard < 50; guard += 1) {
-    const params = new URLSearchParams({ limit: "200" });
-    params.set("since", String(since));
-    if (cursor !== null) params.set("cursor", String(cursor));
-    const page = await apiRequest(
-      `/api/v1/events/${encodeURIComponent(eventId)}/gallery?${params.toString()}`
-    );
+    const page = await guestGetGallery(eventId, {
+      since: sinceBound,
+      limit: 200,
+      uploader,
+    });
     all.push(...(page.uploads || []));
-    cursor = page.next_cursor;
-    if (cursor === null || cursor === undefined) break;
+    if (page.next_cursor === null || page.next_cursor === undefined) break;
+    sinceBound = page.next_cursor;
   }
   return all;
 }

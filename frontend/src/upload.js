@@ -6,7 +6,18 @@ import {
 } from "./api.js";
 import { sleep } from "./utils.js";
 
-const CHUNK_ATTEMPTS = 3;
+// One initial attempt plus 3 automatic retries with increasing backoff.
+const MAX_RETRIES = 3;
+const CHUNK_ATTEMPTS = 1 + MAX_RETRIES;
+
+function retryDelay(retryIndex) {
+  return 500 * 2 ** (retryIndex - 1);
+}
+
+function isRetryable(err) {
+  const status = err && err.status !== undefined ? err.status : 0;
+  return status === 0 || status >= 500 || status === 408 || status === 429;
+}
 
 export function uploadSessionKey(eventId, file) {
   return `pa_session_${eventId}_${file.name}_${file.size}_${file.lastModified || 0}`;
@@ -47,15 +58,34 @@ async function putChunkWithRetry(eventId, sessionId, index, blob, onNotice) {
       return await guestUploadChunk(eventId, sessionId, index, blob);
     } catch (err) {
       lastError = err;
-      const status = err && err.status !== undefined ? err.status : 0;
-      const retryable =
-        status === 0 || status >= 500 || status === 408 || status === 429;
-      if (!retryable) throw err;
+      if (!isRetryable(err)) throw err;
+      const retryIndex = attempt;
       if (attempt < CHUNK_ATTEMPTS) {
         if (onNotice) {
-          onNotice(`网络波动，正在重试分片 ${index + 1}（第 ${attempt + 1}/${CHUNK_ATTEMPTS} 次）…`);
+          onNotice(
+            `网络波动，自动重试分片 ${index + 1}（第 ${retryIndex}/${MAX_RETRIES} 次）…`
+          );
         }
-        await sleep(400 * attempt);
+        await sleep(retryDelay(retryIndex));
+      }
+    }
+  }
+  throw lastError || new Error("network error");
+}
+
+async function completeWithRetry(eventId, sessionId, onNotice) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= CHUNK_ATTEMPTS; attempt += 1) {
+    try {
+      return await guestUploadComplete(eventId, sessionId);
+    } catch (err) {
+      lastError = err;
+      if (!isRetryable(err)) throw err;
+      if (attempt < CHUNK_ATTEMPTS) {
+        if (onNotice) {
+          onNotice(`网络波动，自动重试提交（第 ${attempt}/${MAX_RETRIES} 次）…`);
+        }
+        await sleep(retryDelay(attempt));
       }
     }
   }
@@ -83,12 +113,12 @@ async function completeWithMissingRetry(
     }
   };
   try {
-    return await guestUploadComplete(eventId, sessionId);
+    return await completeWithRetry(eventId, sessionId, onNotice);
   } catch (err) {
     if (err && err.code === "chunks_missing" && Array.isArray(err.details?.missing_chunks)) {
       if (onNotice) onNotice("发现分片缺失，正在自动补齐…");
       await uploadMissing(err.details.missing_chunks);
-      return await guestUploadComplete(eventId, sessionId);
+      return await completeWithRetry(eventId, sessionId, onNotice);
     }
     throw err;
   }
@@ -126,8 +156,13 @@ export async function uploadFileWithResume({
         if (info.state === "open" && Number(info.total_size) === file.size) {
           if (onNotice) onNotice("已恢复上次上传，继续传输剩余分片…");
         } else {
-          if (info.state === "expired" || info.state === "aborted" || info.state === "closed") {
-            if (onNotice) onNotice("上次上传会话已过期，已自动重新开始");
+          if (
+            info.state === "expired" ||
+            info.state === "aborted" ||
+            info.state === "closed" ||
+            info.state === "missing"
+          ) {
+            if (onNotice) onNotice("上次上传会话已失效，已重新开始");
           }
           writeSessionId(key, null);
           sessionId = null;
@@ -180,7 +215,7 @@ export async function uploadFileWithResume({
       if (err && err.code === "session_closed") {
         writeSessionId(key, null);
         sessionId = null;
-        if (onNotice) onNotice("上次上传会话已过期，已自动重新开始");
+        if (onNotice) onNotice("上次上传会话已失效，已重新开始");
         continue;
       }
       throw err;

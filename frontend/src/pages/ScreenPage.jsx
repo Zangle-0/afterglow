@@ -37,6 +37,7 @@ export default function ScreenPage({ eventId }) {
   const [loadError, setLoadError] = useState("");
   const [uploads, setUploads] = useState([]);
   const [current, setCurrent] = useState(null);
+  const [previous, setPrevious] = useState(null);
   const [playing, setPlaying] = useState(true);
   const [uiHidden, setUiHidden] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -54,12 +55,14 @@ export default function ScreenPage({ eventId }) {
   const slideSeqRef = useRef(0);
   const videoRef = useRef(null);
   const newTagTimerRef = useRef(null);
+  const prevTimerRef = useRef(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       if (newTagTimerRef.current) clearTimeout(newTagTimerRef.current);
+      if (prevTimerRef.current) clearTimeout(prevTimerRef.current);
     };
   }, []);
 
@@ -68,9 +71,23 @@ export default function ScreenPage({ eventId }) {
   }, [playing]);
 
   const showSlide = useCallback((upload, isNew = false) => {
+    const oldUpload = currentUploadRef.current;
     currentUploadRef.current = upload || null;
     slideSeqRef.current += 1;
     const seq = slideSeqRef.current;
+    if (prevTimerRef.current) {
+      clearTimeout(prevTimerRef.current);
+      prevTimerRef.current = null;
+    }
+    if (oldUpload && upload && oldUpload.id !== upload.id) {
+      setPrevious(oldUpload);
+      prevTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setPrevious(null);
+        prevTimerRef.current = null;
+      }, 1100);
+    } else {
+      setPrevious(null);
+    }
     setCurrent(upload ? { upload, isNew, seq } : null);
     if (newTagTimerRef.current) clearTimeout(newTagTimerRef.current);
     if (upload && isNew) {
@@ -130,6 +147,7 @@ export default function ScreenPage({ eventId }) {
       setUploads(sorted);
       maxIdRef.current = sorted.reduce((max, row) => Math.max(max, row.id), 0);
       priorityRef.current = [];
+      setPrevious(null);
       if (sorted.length) showSlide(sorted[0], false);
       else {
         currentUploadRef.current = null;
@@ -282,13 +300,36 @@ export default function ScreenPage({ eventId }) {
   }
 
   if (loadState === "locked") {
+    const guestUrls = info?.guest_urls || {};
+    const lanUrl =
+      guestUrls.lan || `${window.location.origin}/e/${encodeURIComponent(eventId)}`;
+    const publicUrl = guestUrls.public || "";
     return (
-      <div className="screen-page screen-state">
-        <Brand tag="大屏轮播" />
-        <div className="state-card">
+      <div className="screen-page screen-state locked-screen">
+        <div className="screen-waiting-bg" aria-hidden="true" />
+        <div className="waiting-center">
+          <div className="waiting-brand">
+            追忆 <em>Afterglow</em>
+          </div>
+          <span className="live">
+            <i />
+            口令保护 · 大屏等待解锁
+          </span>
           <h1>{info?.name || "活动"}</h1>
-          <p className="pd">这场活动需要口令。请先在手机端打开活动页输入口令解锁，或由主持人打开大屏。</p>
-          <Link to={`/e/${eventId}`} className="btn btn-main">
+          <p>请先扫码解锁</p>
+          <div className="waiting-qrs">
+            <div className="qrcard large">
+              <QrCode value={lanUrl} size={240} label="局域网解锁二维码" />
+              <p>扫码解锁 · 局域网</p>
+            </div>
+            {publicUrl ? (
+              <div className="qrcard large">
+                <QrCode value={publicUrl} size={240} label="公网解锁二维码" />
+                <p>扫码解锁 · 公网</p>
+              </div>
+            ) : null}
+          </div>
+          <Link to={`/e/${eventId}`} className="btn btn-ghost btn-small">
             前往活动页解锁
           </Link>
         </div>
@@ -347,44 +388,70 @@ export default function ScreenPage({ eventId }) {
       onClick={() => {
         if (uiHidden) setUiHidden(false);
       }}
+      onMouseMove={() => {
+        if (uiHidden) setUiHidden(false);
+      }}
+      onTouchStart={() => {
+        if (uiHidden) setUiHidden(false);
+      }}
     >
-      {hasSlide ? (
-        <div className="screen-stage" key={`stage-${current.seq}`}>
-          {isVideo && preview ? (
-            <video
-              key={`video-${upload.id}-${current.seq}`}
-              ref={videoRef}
-              className="screen-media screen-video"
-              src={preview}
-              poster={poster || undefined}
-              autoPlay
-              playsInline
-              onEnded={advance}
-              onError={() => setTimeout(() => mountedRef.current && advance(), 1200)}
-            />
-          ) : isVideo && poster ? (
-            <img
-              key={`poster-${upload.id}-${current.seq}`}
-              className="screen-media kb"
-              src={poster}
-              alt=""
-              onError={() => setTimeout(() => mountedRef.current && advance(), 1200)}
-            />
-          ) : photoUrl ? (
-            <img
-              key={`photo-${upload.id}-${current.seq}`}
-              className="screen-media kb"
-              src={photoUrl}
-              alt=""
-              onError={() => setTimeout(() => mountedRef.current && advance(), 1200)}
-            />
-          ) : (
-            <div className="screen-missing">这条内容暂时无法加载</div>
-          )}
-        </div>
-      ) : (
-        <div className="screen-waiting-bg" aria-hidden="true" />
-      )}
+      <div className="screen-stage">
+        {!hasSlide ? <div className="screen-waiting-bg" aria-hidden="true" /> : null}
+        {previous && upload && previous.id !== upload.id ? (
+          <div className="screen-slide prev" key={`prev-${previous.id}`}>
+            {previous.kind === "video"
+              ? mediaFor(previous, "poster") && (
+                  <img
+                    className="screen-media"
+                    src={mediaFor(previous, "poster")}
+                    alt=""
+                  />
+                )
+              : screenImageUrl(previous) && (
+                  <img
+                    className="screen-media"
+                    src={screenImageUrl(previous)}
+                    alt=""
+                  />
+                )}
+          </div>
+        ) : null}
+        {hasSlide ? (
+          <div className="screen-slide current" key={`cur-${current.seq}`}>
+            {isVideo && preview ? (
+              <video
+                key={`video-${upload.id}-${current.seq}`}
+                ref={videoRef}
+                className="screen-media screen-video"
+                src={preview}
+                poster={poster || undefined}
+                autoPlay
+                playsInline
+                onEnded={advance}
+                onError={() => setTimeout(() => mountedRef.current && advance(), 1200)}
+              />
+            ) : isVideo && poster ? (
+              <img
+                key={`poster-${upload.id}-${current.seq}`}
+                className="screen-media kb"
+                src={poster}
+                alt=""
+                onError={() => setTimeout(() => mountedRef.current && advance(), 1200)}
+              />
+            ) : photoUrl ? (
+              <img
+                key={`photo-${upload.id}-${current.seq}`}
+                className="screen-media kb"
+                src={photoUrl}
+                alt=""
+                onError={() => setTimeout(() => mountedRef.current && advance(), 1200)}
+              />
+            ) : (
+              <div className="screen-missing">这条内容暂时无法加载</div>
+            )}
+          </div>
+        ) : null}
+      </div>
 
       <div className={`screen-shade ${uiHidden ? "hidden" : ""}`} aria-hidden="true" />
 
@@ -398,7 +465,7 @@ export default function ScreenPage({ eventId }) {
             等待第一张照片
           </span>
           <h1>{info?.name}</h1>
-          <p>扫码上传照片或视频，一起点亮今晚的大屏</p>
+          <p>扫码上传第一张照片，一起点亮今晚的大屏</p>
           <div className="waiting-qrs">
             <div className="qrcard large">
               <QrCode value={lanUrl} size={240} label="局域网扫码上传二维码" />
@@ -417,7 +484,7 @@ export default function ScreenPage({ eventId }) {
           <div className="screen-title">
             <div className="t">
               {info?.name}
-              <small>追忆 AFTERGLOW · 扫码一起上墙</small>
+              <small>AFTERGLOW · 扫码一起上墙</small>
             </div>
           </div>
           <div className="screen-qrs">

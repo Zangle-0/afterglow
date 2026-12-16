@@ -61,8 +61,29 @@ const AVATAR_COLORS = [
   "#b07d2b",
   "#8a5aa0",
   "#3f6d8a",
-  "#a8572f",
+  "#8a6b42",
 ];
+
+export const FAILURE_CODE_LABELS = {
+  image_decode_failed: "图片解码失败",
+  image_processing_failed: "图片处理失败",
+  video_transcode_failed: "视频转码失败",
+  video_poster_failed: "视频封面生成失败",
+  validation_failed: "文件校验未通过",
+  storage_unavailable: "存储暂时不可用",
+  unknown: "处理失败",
+};
+
+export function failureCodeLabel(code) {
+  return FAILURE_CODE_LABELS[code] || FAILURE_CODE_LABELS.unknown;
+}
+
+export function isRecentUpload(upload, windowMs = 5 * 60 * 1000) {
+  if (!upload || !upload.created_at) return false;
+  const created = new Date(upload.created_at).getTime();
+  if (Number.isNaN(created)) return false;
+  return Date.now() - created >= 0 && Date.now() - created <= windowMs;
+}
 
 export function avatarColor(name) {
   const text = String(name || "");
@@ -79,9 +100,9 @@ export function mediaFor(upload, kind) {
 
 export function gridImageUrl(upload) {
   if (!upload) return null;
-  // Gallery grid: medium for photos, poster for videos + play badge.
+  // Gallery grid: medium for photos, poster_thumb cover for videos + play badge.
   if (upload.kind === "video") {
-    return mediaFor(upload, "poster") || mediaFor(upload, "poster_thumb") || null;
+    return mediaFor(upload, "poster_thumb") || mediaFor(upload, "poster") || null;
   }
   return mediaFor(upload, "medium") || mediaFor(upload, "thumb") || null;
 }
@@ -135,6 +156,8 @@ export function errorMessage(err) {
       return "该活动需要口令，请先解锁";
     case "uploads_closed":
       return "上传已截止";
+    case "rate_limited":
+      return "尝试过于频繁，请稍后再试";
     case "file_too_large":
       return "文件超过大小上限";
     case "unsupported_type":

@@ -21,6 +21,7 @@ import {
   formatShortTime,
   gridImageUrl,
   initials,
+  isRecentUpload,
   mediaFor,
 } from "../utils.js";
 
@@ -73,6 +74,10 @@ export default function GuestPage({ eventId }) {
   const [galleryState, setGalleryState] = useState("idle");
   const [galleryError, setGalleryError] = useState("");
   const [newIds, setNewIds] = useState(() => new Set());
+  const [pendingNew, setPendingNew] = useState([]);
+  const [uploaderCounts, setUploaderCounts] = useState({});
+  const [eventStats, setEventStats] = useState({ photos: 0, videos: 0, uploaders: 0 });
+  const [heroBgUrl, setHeroBgUrl] = useState(null);
   const [liveWarning, setLiveWarning] = useState(false);
   const [filterType, setFilterType] = useState("all");
   const [filterUploader, setFilterUploader] = useState("all");
@@ -83,6 +88,7 @@ export default function GuestPage({ eventId }) {
   const maxIdRef = useRef(0);
   const pollingRef = useRef(false);
   const flashTimersRef = useRef(new Map());
+  const pendingNewRef = useRef([]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -93,26 +99,67 @@ export default function GuestPage({ eventId }) {
     };
   }, []);
 
-  const loadGallery = useCallback(async () => {
-    setGalleryState("loading");
-    setGalleryError("");
-    try {
-      const rows = await guestGetAllGallery(eventId);
-      if (!mountedRef.current) return;
-      const sorted = [...rows].sort((a, b) => b.id - a.id);
-      maxIdRef.current = sorted.reduce((max, row) => Math.max(max, row.id), 0);
-      setGallery(sorted);
-      setGalleryState("ready");
-    } catch (err) {
-      if (!mountedRef.current) return;
-      if (err && err.status === 404) {
-        setGalleryError("活动可能已更换口令，请刷新页面重新解锁。");
-      } else {
-        setGalleryError(errorMessage(err));
+  const loadGallery = useCallback(
+    async (uploader = "all") => {
+      setGalleryState("loading");
+      setGalleryError("");
+      pendingNewRef.current = [];
+      setPendingNew([]);
+      for (const timer of flashTimersRef.current.values()) clearTimeout(timer);
+      flashTimersRef.current.clear();
+      setNewIds(new Set());
+      try {
+        const rows = await guestGetAllGallery(eventId, {
+          uploader: uploader === "all" ? undefined : uploader,
+        });
+        if (!mountedRef.current) return;
+        const sorted = [...rows].sort((a, b) => b.id - a.id);
+        maxIdRef.current = sorted.reduce(
+          (max, row) => Math.max(max, row.id),
+          maxIdRef.current
+        );
+        setGallery(sorted);
+        if (uploader === "all") {
+          const counts = {};
+          for (const upload of sorted) {
+            const name = upload.uploader_label || "guest";
+            counts[name] = (counts[name] || 0) + 1;
+          }
+          setUploaderCounts(counts);
+          const heroUpload =
+            sorted.find(
+              (item) => item.kind !== "video" && mediaFor(item, "medium")
+            ) ||
+            sorted.find((item) => mediaFor(item, "poster")) ||
+            null;
+          setHeroBgUrl(
+            heroUpload
+              ? mediaFor(heroUpload, "medium") || mediaFor(heroUpload, "poster")
+              : null
+          );
+        } else {
+          setUploaderCounts((previous) => {
+            const next = { ...previous };
+            for (const upload of sorted) {
+              const name = upload.uploader_label || "guest";
+              if (!(name in next)) next[name] = 0;
+            }
+            return next;
+          });
+        }
+        setGalleryState("ready");
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (err && err.status === 404) {
+          setGalleryError("活动可能已更换口令，请刷新页面重新解锁。");
+        } else {
+          setGalleryError(errorMessage(err));
+        }
+        setGalleryState("error");
       }
-      setGalleryState("error");
-    }
-  }, [eventId]);
+    },
+    [eventId]
+  );
 
   const loadEvent = useCallback(async () => {
     setLoadState("loading");
@@ -123,7 +170,7 @@ export default function GuestPage({ eventId }) {
       setInfo(data);
       setLoadState("ready");
       if (data.unlocked || !data.requires_passcode) {
-        loadGallery();
+        loadGallery("all");
       } else {
         setGalleryState("idle");
       }
@@ -151,42 +198,92 @@ export default function GuestPage({ eventId }) {
     }
   }, [eventId]);
 
+  const flashRows = useCallback((rows) => {
+    setNewIds((previous) => {
+      const next = new Set(previous);
+      rows.forEach((row) => next.add(row.id));
+      return next;
+    });
+    for (const row of rows) {
+      const existing = flashTimersRef.current.get(row.id);
+      if (existing) clearTimeout(existing);
+      const timer = setTimeout(() => {
+        if (!mountedRef.current) return;
+        setNewIds((previous) => {
+          if (!previous.has(row.id)) return previous;
+          const next = new Set(previous);
+          next.delete(row.id);
+          return next;
+        });
+        flashTimersRef.current.delete(row.id);
+      }, 4500);
+      flashTimersRef.current.set(row.id, timer);
+    }
+  }, []);
+
+  const appendGalleryRows = useCallback(
+    (rows) => {
+      const sortedNew = [...rows].sort((a, b) => b.id - a.id);
+      setGallery((previous) => {
+        const known = new Set(previous.map((row) => row.id));
+        const additions = sortedNew.filter((row) => !known.has(row.id));
+        if (!additions.length) return previous;
+        return [...additions, ...previous].sort((a, b) => b.id - a.id);
+      });
+      flashRows(sortedNew);
+      setUploaderCounts((previous) => {
+        const next = { ...previous };
+        for (const row of sortedNew) {
+          const name = row.uploader_label || "guest";
+          if (!(name in next)) next[name] = 1;
+        }
+        return next;
+      });
+    },
+    [flashRows]
+  );
+
+  const addPendingRows = useCallback((rows) => {
+    const merged = new Map(pendingNewRef.current.map((row) => [row.id, row]));
+    for (const row of rows) merged.set(row.id, row);
+    const list = Array.from(merged.values()).sort((a, b) => b.id - a.id);
+    pendingNewRef.current = list;
+    setPendingNew(list);
+  }, []);
+
+  const flushPending = useCallback(() => {
+    const rows = pendingNewRef.current;
+    if (!rows.length) return;
+    pendingNewRef.current = [];
+    setPendingNew([]);
+    appendGalleryRows(rows);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [appendGalleryRows]);
+
   const pollNew = useCallback(async () => {
     if (pollingRef.current) return;
     pollingRef.current = true;
     try {
       const since = maxIdRef.current;
-      const rows = await guestGetGallerySince(eventId, since);
+      const rows = await guestGetGallerySince(
+        eventId,
+        since,
+        filterUploader === "all" ? undefined : filterUploader
+      );
       if (!mountedRef.current) return;
       if (rows.length) {
         const sortedNew = [...rows].sort((a, b) => b.id - a.id);
-        const highest = sortedNew.reduce((max, row) => Math.max(max, row.id), since);
-        maxIdRef.current = highest;
-        setGallery((previous) => {
-          const known = new Set(previous.map((row) => row.id));
-          const additions = sortedNew.filter((row) => !known.has(row.id));
-          if (!additions.length) return previous;
-          return [...additions, ...previous].sort((a, b) => b.id - a.id);
-        });
-        setNewIds((previous) => {
-          const next = new Set(previous);
-          sortedNew.forEach((row) => next.add(row.id));
-          return next;
-        });
-        for (const row of sortedNew) {
-          const existing = flashTimersRef.current.get(row.id);
-          if (existing) clearTimeout(existing);
-          const timer = setTimeout(() => {
-            if (!mountedRef.current) return;
-            setNewIds((previous) => {
-              if (!previous.has(row.id)) return previous;
-              const next = new Set(previous);
-              next.delete(row.id);
-              return next;
-            });
-            flashTimersRef.current.delete(row.id);
-          }, 4500);
-          flashTimersRef.current.set(row.id, timer);
+        maxIdRef.current = Math.max(
+          maxIdRef.current,
+          ...sortedNew.map((row) => row.id)
+        );
+        // v1.2 merge rule: insert in place only when the guest is near the
+        // top; while scrolled down keep their reading position and offer a
+        // floating "有新照片" button.
+        if (typeof window === "undefined" || window.scrollY <= 120) {
+          appendGalleryRows(sortedNew);
+        } else {
+          addPendingRows(sortedNew);
         }
       }
       setLiveWarning(false);
@@ -195,7 +292,7 @@ export default function GuestPage({ eventId }) {
     } finally {
       pollingRef.current = false;
     }
-  }, [eventId]);
+  }, [eventId, filterUploader, appendGalleryRows, addPendingRows]);
 
   const unlocked = Boolean(info && (info.unlocked || !info.requires_passcode));
 
@@ -221,7 +318,7 @@ export default function GuestPage({ eventId }) {
       if (!mountedRef.current) return;
       setInfo(data);
       setPasscode("");
-      loadGallery();
+      loadGallery("all");
     } catch (err) {
       if (!mountedRef.current) return;
       if (err && err.status === 404) setUnlockError("活动不存在");
@@ -245,18 +342,14 @@ export default function GuestPage({ eventId }) {
   };
 
   const uploaders = useMemo(() => {
-    const counts = new Map();
-    for (const upload of gallery) {
-      const name = upload.uploader_label || "guest";
-      counts.set(name, (counts.get(name) || 0) + 1);
+    const counts = { ...uploaderCounts };
+    if (filterUploader !== "all" && !(filterUploader in counts)) {
+      counts[filterUploader] = 0;
     }
-    if (filterUploader !== "all" && !counts.has(filterUploader)) {
-      counts.set(filterUploader, 0);
-    }
-    return Array.from(counts.entries()).sort(
+    return Object.entries(counts).sort(
       (a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN")
     );
-  }, [gallery, filterUploader]);
+  }, [uploaderCounts, filterUploader]);
 
   const chipUploaders = useMemo(() => {
     const query = uploaderSearch.trim().toLowerCase();
@@ -268,17 +361,20 @@ export default function GuestPage({ eventId }) {
 
   const filtered = useMemo(
     () =>
-      gallery.filter((upload) => {
-        if (filterType !== "all" && upload.kind !== filterType) return false;
-        if (
-          filterUploader !== "all" &&
-          (upload.uploader_label || "guest") !== filterUploader
-        ) {
-          return false;
-        }
-        return true;
-      }),
-    [gallery, filterType, filterUploader]
+      gallery.filter(
+        (upload) => filterType === "all" || upload.kind === filterType
+      ),
+    [gallery, filterType]
+  );
+
+  const selectUploader = useCallback(
+    (name) => {
+      setLightboxIndex(null);
+      if (name === filterUploader) return;
+      setFilterUploader(name);
+      loadGallery(name);
+    },
+    [filterUploader, loadGallery]
   );
 
   useEffect(() => {
@@ -287,16 +383,15 @@ export default function GuestPage({ eventId }) {
     }
   }, [filtered.length, lightboxIndex]);
 
-  const photoCount = gallery.filter((item) => item.kind !== "video").length;
-  const videoCount = gallery.filter((item) => item.kind === "video").length;
-  const uploaderCount = new Set(gallery.map((item) => item.uploader_label || "guest")).size;
-  const heroUpload =
-    gallery.find((item) => item.kind === "photo" && mediaFor(item, "medium")) ||
-    gallery.find((item) => mediaFor(item, "poster")) ||
-    null;
-  const heroBg = heroUpload
-    ? mediaFor(heroUpload, "medium") || mediaFor(heroUpload, "poster")
-    : null;
+  useEffect(() => {
+    if (filterUploader !== "all" || galleryState !== "ready") return;
+    setEventStats({
+      photos: gallery.filter((item) => item.kind !== "video").length,
+      videos: gallery.filter((item) => item.kind === "video").length,
+      uploaders: new Set(gallery.map((item) => item.uploader_label || "guest"))
+        .size,
+    });
+  }, [gallery, filterUploader, galleryState]);
 
   if (loadState === "loading") {
     return (
@@ -389,12 +484,19 @@ export default function GuestPage({ eventId }) {
         </div>
       </header>
 
-      <header className="hero">
-        <div
-          className="hero-bg"
-          style={heroBg ? { backgroundImage: `url("${heroBg}")` } : undefined}
-          aria-hidden="true"
-        />
+      <header className={`hero ${heroBgUrl ? "" : "no-bg"}`}>
+        {heroBgUrl ? (
+          <div
+            className="hero-bg"
+            style={{ backgroundImage: `url("${heroBgUrl}")` }}
+            aria-hidden="true"
+          />
+        ) : (
+          <div className="hero-watermark" aria-hidden="true">
+            <span>追忆</span>
+            <em>Afterglow</em>
+          </div>
+        )}
         <div className="hero-in">
           <span className={`live ${liveWarning ? "warning" : ""}`}>
             <i />
@@ -409,14 +511,10 @@ export default function GuestPage({ eventId }) {
             {info.upload_open
               ? "现场的照片和视频都在这里，上传后立刻上墙"
               : "感谢参与，今晚的照片和视频都在这里"}
-            {info.requires_passcode ? " · 本活动已解锁" : ""}
           </p>
           <div className="hero-cta">
             <button type="button" className="btn btn-main" onClick={() => scrollToId("upload")}>
               上传我的照片
-            </button>
-            <button type="button" className="btn btn-ghost" onClick={() => scrollToId("gallery")}>
-              浏览画廊
             </button>
             <Link to={`/e/${eventId}/screen`} className="btn btn-ghost">
               看大屏轮播
@@ -424,15 +522,15 @@ export default function GuestPage({ eventId }) {
           </div>
           <div className="hero-stats">
             <div>
-              <b>{photoCount}</b>
+              <b>{eventStats.photos}</b>
               <span>照片</span>
             </div>
             <div>
-              <b>{videoCount}</b>
+              <b>{eventStats.videos}</b>
               <span>视频</span>
             </div>
             <div>
-              <b>{uploaderCount}</b>
+              <b>{eventStats.uploaders}</b>
               <span>位朋友已上传</span>
             </div>
           </div>
@@ -448,11 +546,11 @@ export default function GuestPage({ eventId }) {
           }}
           onViewMine={(label) => {
             setFilterType("all");
-            setFilterUploader(label);
             setUploaderSearch("");
             setLightboxIndex(null);
+            setFilterUploader(label);
+            loadGallery(label);
             scrollToId("gallery");
-            if (galleryState === "ready") pollNew();
           }}
           onUploadsClosed={refreshInfoQuietly}
         />
@@ -506,32 +604,29 @@ export default function GuestPage({ eventId }) {
               </button>
             </div>
             {uploaders.length ? (
-              <div className="filter-row uploader-row">
-                <span className="who">按朋友看：</span>
-                <button
-                  type="button"
-                  className={`chip ${filterUploader === "all" ? "on" : ""}`}
-                  onClick={() => {
-                    setFilterUploader("all");
-                    setLightboxIndex(null);
-                  }}
-                >
-                  所有人
-                </button>
-                {chipUploaders.map(([name]) => (
+              <>
+                <span className="filters-sep" aria-hidden="true" />
+                <div className="filter-row uploader-row">
+                  <span className="who">按朋友看：</span>
                   <button
                     type="button"
-                    key={name}
-                    className={`chip ${filterUploader === name ? "on" : ""}`}
-                    onClick={() => {
-                      setFilterUploader(name);
-                      setLightboxIndex(null);
-                    }}
+                    className={`chip ${filterUploader === "all" ? "on" : ""}`}
+                    onClick={() => selectUploader("all")}
                   >
-                    {name}
+                    所有人
                   </button>
-                ))}
-              </div>
+                  {chipUploaders.map(([name]) => (
+                    <button
+                      type="button"
+                      key={name}
+                      className={`chip ${filterUploader === name ? "on" : ""}`}
+                      onClick={() => selectUploader(name)}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              </>
             ) : null}
             {uploaders.length > 5 ? (
               <div className="uploader-search">
@@ -555,7 +650,11 @@ export default function GuestPage({ eventId }) {
           ) : galleryState === "error" ? (
             <div className="state-box">
               <p>{galleryError || "画廊加载失败"}</p>
-              <button type="button" className="btn btn-main btn-small" onClick={loadGallery}>
+              <button
+                type="button"
+                className="btn btn-main btn-small"
+                onClick={() => loadGallery(filterUploader)}
+              >
                 <IconRetry width="15" height="15" />
                 重新加载
               </button>
@@ -567,6 +666,7 @@ export default function GuestPage({ eventId }) {
                 const isVideo = upload.kind === "video";
                 const imageUrl = gridImageUrl(upload);
                 const isNew = newIds.has(upload.id);
+                const showRecent = isNew || isRecentUpload(upload);
                 return (
                   <article
                     key={upload.id}
@@ -594,7 +694,7 @@ export default function GuestPage({ eventId }) {
                           {isVideo ? <IconVideo width="30" height="30" /> : <IconImage width="30" height="30" />}
                         </div>
                       )}
-                      {isNew ? <span className="badge new-badge">刚刚上墙</span> : null}
+                      {showRecent ? <span className="badge new-badge">刚刚上墙</span> : null}
                       {isVideo ? (
                         <>
                           {upload.duration_s ? (
@@ -627,8 +727,8 @@ export default function GuestPage({ eventId }) {
                 className="btn btn-ghost btn-small"
                 onClick={() => {
                   setFilterType("all");
-                  setFilterUploader("all");
                   setUploaderSearch("");
+                  if (filterUploader !== "all") selectUploader("all");
                 }}
               >
                 查看全部
@@ -660,6 +760,16 @@ export default function GuestPage({ eventId }) {
         <div className="fzh">追 忆 · A F T E R G L O W</div>
         <p>自托管 · 照片发布前自动剥离 GPS 与设备元数据 · 原文件仅主持人可下载</p>
       </footer>
+
+      {pendingNew.length ? (
+        <button
+          type="button"
+          className="new-photo-float"
+          onClick={flushPending}
+        >
+          有新照片 · {pendingNew.length} 张 · 回到顶部查看
+        </button>
+      ) : null}
 
       <Lightbox
         uploads={filtered}
