@@ -15,6 +15,8 @@ dependencies = [
     "python-multipart>=0.0.9",
     "jinja2>=3.1",
     "qrcode[pil]>=8.0",
+    "Pillow>=13",
+    "pillow-heif>=1.0",
 ]
 
 [project.optional-dependencies]
@@ -26,8 +28,12 @@ test = [
 [project.scripts]
 afterglow = "afterglow.main:run"
 
-[tool.setuptools.packages.find]
-include = ["afterglow*"]
+# The vendored Fussel privacy package lives in third-party/fussel/privacy
+# and is installed as the top-level package "fussel_privacy", so a plain
+# `pip install .` (as the Docker build does) can import it.
+[tool.setuptools]
+package-dir = { fussel_privacy = "third-party/fussel/privacy" }
+packages = ["afterglow", "fussel_privacy"]
 
 [tool.setuptools.package-data]
 afterglow = ["templates/*.html"]

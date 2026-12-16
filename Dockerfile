@@ -9,6 +9,7 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY afterglow ./afterglow
+COPY third-party ./third-party
 
 RUN pip install --no-cache-dir . \
     && mkdir -p /app/data \
