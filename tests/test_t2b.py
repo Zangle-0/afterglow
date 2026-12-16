@@ -4,8 +4,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
+import subprocess
+from pathlib import Path
 
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from afterglow import pipeline
+from afterglow.config import Settings
 from afterglow.db import (
     TASK_QUEUED,
     TASK_RUNNING,
@@ -13,6 +23,120 @@ from afterglow.db import (
     UPLOAD_TASK_QUEUED,
     Database,
 )
+from afterglow.main import create_app
+
+
+# -- helpers ----------------------------------------------------------
+
+
+def ffmpeg_run(*args: str) -> None:
+    result = subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def ffprobe_json(path: Path, entries: str) -> dict:
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", entries, "-of", "json", str(path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def make_mp4(path: Path, *, location: bool = False, seconds: int = 2) -> Path:
+    args = [
+        "-f", "lavfi", "-i", f"testsrc2=size=320x240:rate=10:duration={seconds}",
+        "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+    ]
+    if location:
+        args += [
+            "-metadata", "location=+31.2304+121.4737/",
+            "-metadata", "comment=probe secret",
+        ]
+    args.append(str(path))
+    ffmpeg_run(*args)
+    return path
+
+
+def make_hevc_mov(path: Path, *, location: bool = False) -> Path:
+    args = [
+        "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10:duration=2",
+        "-c:v", "libx265", "-pix_fmt", "yuv420p", "-tag:v", "hvc1",
+    ]
+    if location:
+        args += [
+            "-metadata", "location=+31.2304+121.4737/",
+            "-metadata", "comment=probe secret",
+        ]
+    args.append(str(path))
+    ffmpeg_run(*args)
+    return path
+
+
+def make_rotated_mp4(path: Path, tmp_path: Path) -> Path:
+    base = tmp_path / "rot-base.mp4"
+    ffmpeg_run(
+        "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10:duration=2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(base),
+    )
+    ffmpeg_run("-display_rotation", "90", "-i", str(base), "-c", "copy", str(path))
+    return path
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("MAX_UPLOAD_MB", "25")
+    monkeypatch.setenv("MAX_VIDEO_MB", "500")
+    settings = Settings()
+    client = TestClient(create_app(settings))
+    return client, settings
+
+
+def login(client: TestClient) -> None:
+    resp = client.post("/admin/login", data={"password": "test-admin-password"})
+    assert resp.status_code == 200
+
+
+def create_event(client: TestClient, name="Dinner", passcode="") -> str:
+    resp = client.post(
+        "/admin/events",
+        data={"name": name, "passcode": passcode},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    return resp.headers["location"].rsplit("/", 1)[-1]
+
+
+def upload_raw(
+    client: TestClient,
+    event_id: str,
+    path: Path,
+    *,
+    filename: str | None = None,
+    ctype: str = "video/mp4",
+    nickname: str = "Alex",
+):
+    return client.post(
+        f"/e/{event_id}/upload",
+        files={"file": (filename or path.name, path.read_bytes(), ctype)},
+        data={"nickname": nickname},
+    )
+
+
+def media_url(event_id: str, token: str, kind: str) -> str:
+    return f"/media/{event_id}/{token}/{kind}"
 
 
 # -- step 2: data layer ----------------------------------------------
@@ -83,3 +207,171 @@ def test_restart_resets_running_tasks_to_queued(tmp_path):
     assert task["state"] == TASK_QUEUED
     assert task["attempts"] == 1
     assert db2.get_upload(upload_id)["task_state"] == UPLOAD_TASK_QUEUED
+
+
+# -- step 3: video pipeline ------------------------------------------
+
+
+def test_video_mp4_metadata_stripped_and_variants(env, tmp_path):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    src = make_mp4(tmp_path / "clip.mp4", location=True)
+    source_tags = ffprobe_json(src, "format_tags")["format"]["tags"]
+    assert "location" in source_tags and "comment" in source_tags
+
+    resp = upload_raw(client, event_id, src)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["published"] is True
+
+    db = Database(settings.db_path)
+    row = db.get_upload(body["upload_id"])
+    assert row["kind"] == "video"
+    assert row["duration_s"] and row["duration_s"] > 0
+    assert row["video_codec"]
+    assert row["width"] == 960 and row["height"] == 720
+    variants = {v["kind"]: v for v in db.list_variants(row["id"])}
+    assert set(variants) == {"preview", "poster", "poster_thumb"}
+
+    preview_path = settings.data_dir / variants["preview"]["path"]
+    preview_tags = ffprobe_json(preview_path, "format_tags")["format"].get("tags", {})
+    assert "location" not in preview_tags
+    assert "comment" not in preview_tags
+    preview_stream = ffprobe_json(preview_path, "stream=codec_name,width,height")["streams"][0]
+    assert preview_stream["codec_name"] == "h264"
+    assert preview_stream["height"] == 720
+    raw_preview = preview_path.read_bytes()
+    assert raw_preview.find(b"moov") < raw_preview.find(b"mdat")
+
+    for kind in ("poster", "poster_thumb"):
+        poster_path = settings.data_dir / variants[kind]["path"]
+        tags = ffprobe_json(poster_path, "format_tags").get("format", {}).get("tags", {})
+        assert "location" not in tags and "comment" not in tags
+        with Image.open(poster_path) as im:
+            assert im.format == "JPEG"
+            assert not dict(im.getexif())
+            if kind == "poster_thumb":
+                assert max(im.size) <= 480
+    assert variants["poster"]["width"] == 960
+    assert variants["poster_thumb"]["width"] == 480
+
+    preview_resp = client.get(media_url(event_id, row["media_token"], "preview"))
+    assert preview_resp.status_code == 200
+    assert preview_resp.headers["content-type"].startswith("video/mp4")
+    assert preview_resp.headers["cache-control"] == "private"
+    range_resp = client.get(
+        media_url(event_id, row["media_token"], "preview"),
+        headers={"Range": "bytes=0-99"},
+    )
+    assert range_resp.status_code in (200, 206)
+    for kind in ("poster", "poster_thumb"):
+        assert client.get(media_url(event_id, row["media_token"], kind)).status_code == 200
+
+
+def test_video_hevc_mov_transcodes_to_h264(env, tmp_path):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    src = make_hevc_mov(tmp_path / "clip.mov", location=True)
+    resp = upload_raw(client, event_id, src, filename="clip.mov", ctype="video/quicktime")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["published"] is True
+    db = Database(settings.db_path)
+    row = db.get_upload(resp.json()["upload_id"])
+    preview = db.get_variant(row["id"], "preview")
+    stream = ffprobe_json(settings.data_dir / preview["path"], "stream=codec_name")["streams"][0]
+    assert stream["codec_name"] == "h264"
+    tags = ffprobe_json(settings.data_dir / preview["path"], "format_tags")
+    assert "location" not in tags.get("format", {}).get("tags", {})
+
+
+def test_video_rotation_applied_and_cleared(env, tmp_path):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    src = make_rotated_mp4(tmp_path / "rot.mp4", tmp_path)
+    source_info = ffprobe_json(src, "stream_side_data=rotation")
+    assert source_info["streams"][0].get("side_data_list")
+    resp = upload_raw(client, event_id, src)
+    assert resp.status_code == 200, resp.text
+    db = Database(settings.db_path)
+    row = db.get_upload(resp.json()["upload_id"])
+    preview = settings.data_dir / db.get_variant(row["id"], "preview")["path"]
+    info = ffprobe_json(preview, "stream=width,height:stream_side_data=rotation:stream_tags=rotate")
+    stream = info["streams"][0]
+    assert stream["width"] < stream["height"]  # portrait after autorotate
+    assert stream["height"] == 720
+    assert not stream.get("side_data_list")
+    assert "rotate" not in (stream.get("tags") or {})
+
+
+def test_fake_video_rejected_without_row(env, tmp_path):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    fake = tmp_path / "fake.mp4"
+    # PNG bytes with an MP4 brand at the start (renamed/forged file).
+    png = tmp_path / "img.png"
+    Image.new("RGB", (32, 32), (1, 2, 3)).save(png)
+    fake.write_bytes(b"\x00\x00\x00\x18ftypmp42" + png.read_bytes())
+    resp = upload_raw(client, event_id, fake)
+    assert resp.status_code == 400
+    assert Database(settings.db_path).count_uploads(event_id) == 0
+
+
+def test_delete_video_removes_all_variants_and_sweep_orphans(env, tmp_path):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    src = make_mp4(tmp_path / "clip.mp4")
+    resp = upload_raw(client, event_id, src)
+    assert resp.status_code == 200, resp.text
+    db = Database(settings.db_path)
+    row = db.get_upload(resp.json()["upload_id"])
+    token = row["media_token"]
+    published_dir = settings.data_dir / "events" / event_id / "published" / str(row["id"])
+    assert len(list(published_dir.iterdir())) == 3
+
+    client.post(
+        f"/admin/events/{event_id}/uploads/{row['id']}/delete",
+        follow_redirects=False,
+    )
+    for kind in ("preview", "poster", "poster_thumb"):
+        assert client.get(media_url(event_id, token, kind)).status_code == 404
+    assert not published_dir.exists() or list(published_dir.iterdir()) == []
+    assert (settings.data_dir / row["stored_path"]).is_file()
+
+    # Orphan video variant is removed by sweep.
+    orphan_dir = settings.data_dir / "events" / event_id / "published" / "999"
+    orphan_dir.mkdir(parents=True)
+    (orphan_dir / "preview.mp4").write_bytes(b"orphan")
+    result = pipeline.sweep_event(db, settings.data_dir, event_id)
+    assert result["removed"] >= 1
+    assert not orphan_dir.exists()
+
+
+def test_transcode_failure_visible_to_host(env, tmp_path):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    # Valid ftyp header and a real tiny video, then corrupt bytes so ffprobe
+    # accepts but ffmpeg fails? Use a truncated genuine MP4 that has a
+    # header but no decodable frames after the first probe.
+    src = make_mp4(tmp_path / "clip.mp4", seconds=1)
+    data = src.read_bytes()
+    truncated = tmp_path / "broken.mp4"
+    # Keep moov/ftyp structure but truncate the mdat payload.
+    mdat_pos = data.find(b"mdat")
+    assert mdat_pos > 0
+    truncated.write_bytes(data[: mdat_pos + 8])
+    resp = upload_raw(client, event_id, truncated)
+    # Either rejected at validation or accepted then publish_failed.
+    if resp.status_code == 200:
+        assert resp.json()["published"] is False
+        row = Database(settings.db_path).get_upload(resp.json()["upload_id"])
+        assert row["status"] == "publish_failed"
+        page = client.get(f"/admin/events/{event_id}")
+        assert "publish_failed" in page.text
+    else:
+        assert resp.status_code == 400

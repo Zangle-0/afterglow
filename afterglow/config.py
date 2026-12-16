@@ -26,6 +26,12 @@ class Settings:
         except ValueError:
             max_mb = 25.0
         self.max_upload_bytes: int = int(max_mb * 1024 * 1024)
+        max_video_mb_raw = _env("MAX_VIDEO_MB", "500") or "500"
+        try:
+            max_video_mb = float(max_video_mb_raw)
+        except ValueError:
+            max_video_mb = 500.0
+        self.max_video_bytes: int = int(max_video_mb * 1024 * 1024)
 
     @property
     def admin_configured(self) -> bool:

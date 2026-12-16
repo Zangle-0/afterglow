@@ -7,9 +7,11 @@ filename or Content-Type. Files are streamed to a temporary name
 (and hashed as they stream) and only moved into place after every
 check passes, so a rejected upload never leaves a file behind.
 
-Accepted types: JPEG, PNG and HEIC. HEIC is an ISO-BMFF container,
-so recognition requires the ftyp box plus a HEIF major brand;
-other ftyp files (MP4 video and friends) are rejected.
+Accepted types: JPEG, PNG, HEIC and video (MP4/MOV family). HEIC is
+an ISO-BMFF container, so recognition requires the ftyp box plus a
+HEIF major brand. Video requires the ftyp box plus a known video
+brand, and ffprobe must confirm a real video stream before the file
+is accepted (renamed images pretending to be videos are rejected).
 
 Uploaded originals are stored under DATA_DIR and are never served
 over HTTP: the publish pipeline (afterglow.pipeline) produces the
@@ -48,11 +50,33 @@ HEIC_BRANDS = frozenset(
     }
 )
 
+# ISO-BMFF video major brands: MP4 family (isom/iso2/avc1/mp41/mp42/...),
+# QuickTime ("qt  ") and HEVC still/sequence video brands (hvc1/hev1).
+VIDEO_BRANDS = frozenset(
+    {
+        b"isom",
+        b"iso2",
+        b"iso3",
+        b"iso4",
+        b"iso5",
+        b"iso6",
+        b"avc1",
+        b"mp41",
+        b"mp42",
+        b"mp4v",
+        b"M4V ",
+        b"qt  ",
+        b"hvc1",
+        b"hev1",
+    }
+)
+
 # kind -> (extension, content type)
 _KINDS = {
     "jpeg": ("jpg", "image/jpeg"),
     "png": ("png", "image/png"),
     "heic": ("heic", "image/heic"),
+    "video": ("mp4", "video/mp4"),
 }
 
 _CHUNK = 1024 * 256
@@ -67,8 +91,12 @@ def detect_kind(header: bytes) -> str | None:
         return "jpeg"
     if header.startswith(PNG_MAGIC):
         return "png"
-    if len(header) >= 12 and header[4:8] == b"ftyp" and header[8:12] in HEIC_BRANDS:
-        return "heic"
+    if len(header) >= 12 and header[4:8] == b"ftyp":
+        brand = header[8:12]
+        if brand in HEIC_BRANDS:
+            return "heic"
+        if brand in VIDEO_BRANDS:
+            return "video"
     return None
 
 
@@ -123,13 +151,22 @@ async def store_upload(
         kind = detect_kind(header)
         if kind is None:
             raise UploadRejected(
-                "Only JPEG, PNG and HEIC photos are accepted in this version."
+                "Only JPEG, PNG, HEIC photos and MP4/MOV videos are accepted."
             )
+        if kind == "video":
+            from .video import VideoError, validate_video_file
+
+            try:
+                validate_video_file(tmp_path)
+            except VideoError as exc:
+                raise UploadRejected(
+                    "The uploaded video could not be validated."
+                ) from exc
 
         extension, content_type = _KINDS[kind]
         final_path = dest_dir / _stored_filename(extension)
         tmp_path.replace(final_path)
-        return final_path, size, content_type, digest.hexdigest()
+        return final_path, size, content_type, digest.hexdigest(), kind
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise

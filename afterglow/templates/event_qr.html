@@ -35,11 +35,11 @@
   <ul>
     {% for u in uploads %}
     <li>
-      {% if u.status == "active" %}
-      <img src="/media/{{ event.id }}/{{ u.media_token }}/thumb" alt="" width="96">
+      {% if u.status == "active" and u.task_state == "done" %}
+      <img src="/media/{{ event.id }}/{{ u.media_token }}/{% if u.kind == 'video' %}poster_thumb{% else %}thumb{% endif %}" alt="" width="96">
       {% endif %}
-      {{ u.original_filename }} by {{ u.uploader_label }}
-      — status: {{ u.status }}
+      [{{ u.kind }}] {{ u.original_filename }} by {{ u.uploader_label }}
+      — status: {{ u.status }}, task: {{ u.task_state }}
       {% if u.status == "publish_failed" %}(publish_failed: not served){% endif %}
       {% if u.status != "deleted" %}
       <form method="post" action="/admin/events/{{ event.id }}/uploads/{{ u.id }}/delete" style="display:inline">

@@ -43,6 +43,7 @@ from pillow_heif import register_heif_opener
 from fussel_privacy import TEMPORARY_SUFFIX, remove_location
 
 from . import db as db_module
+from . import video as video_module
 from .db import Database
 from .uploads import detect_kind
 
@@ -52,11 +53,17 @@ log = logging.getLogger("afterglow.pipeline")
 
 PIPELINE_VERSION = 1
 
-VARIANT_KINDS = ("publish", "medium", "thumb")
+PHOTO_VARIANT_KINDS = ("publish", "medium", "thumb")
+VIDEO_VARIANT_KINDS = ("preview", "poster", "poster_thumb")
+VARIANT_KINDS = PHOTO_VARIANT_KINDS + VIDEO_VARIANT_KINDS
 MEDIUM_MAX_EDGE = 1280
 THUMB_MAX_EDGE = 480
 VARIANT_JPEG_QUALITY = 80
 HEIC_JPEG_QUALITY = 92
+
+
+def expected_variant_kinds(kind: str) -> tuple[str, ...]:
+    return VIDEO_VARIANT_KINDS if kind == "video" else PHOTO_VARIANT_KINDS
 
 
 class PublishFailed(Exception):
@@ -141,7 +148,7 @@ def _make_variant(cleaned: bytes, max_edge: int) -> tuple[bytes, int, int]:
 
 
 def _variants_present(db: Database, data_dir: Path, upload: dict) -> bool:
-    for kind in VARIANT_KINDS:
+    for kind in expected_variant_kinds(upload.get("kind", "photo")):
         variant = db.get_variant(upload["id"], kind)
         if variant is None:
             return False
@@ -186,6 +193,10 @@ def process_upload(
     upload = db.get_upload(upload_id)
     if upload is None:
         raise ValueError(f"unknown upload {upload_id}")
+    if upload.get("kind") == "video":
+        return _process_video(
+            db, data_dir, upload, force=force, sweep_after=sweep_after
+        )
 
     if upload["status"] == db_module.STATUS_DELETED and not force:
         return {"status": upload["status"], "skipped": True}
@@ -256,6 +267,126 @@ def process_upload(
         pipeline_version=PIPELINE_VERSION,
     )
     log.info("upload %s: published (%s, %dx%d)", upload_id, kind, width, height)
+    if sweep_after:
+        sweep_event(db, data_dir, upload["event_id"])
+    return {"status": db_module.STATUS_ACTIVE, "skipped": False}
+
+
+def _process_video(
+    db: Database,
+    data_dir: Path,
+    upload: dict,
+    *,
+    force: bool = False,
+    sweep_after: bool = True,
+) -> dict:
+    upload_id = upload["id"]
+    if upload["status"] == db_module.STATUS_DELETED and not force:
+        return {"status": upload["status"], "skipped": True}
+
+    original_path = data_dir / upload["stored_path"]
+    try:
+        data = original_path.read_bytes()
+    except OSError as exc:
+        log.warning("video %s: original unreadable: %s", upload_id, exc)
+        return _fail(db, data_dir, upload, sha256=None)
+
+    digest = _sha256(data)
+    if (
+        not force
+        and upload["status"] == db_module.STATUS_ACTIVE
+        and upload.get("sha256") == digest
+        and upload.get("pipeline_version") == PIPELINE_VERSION
+        and _variants_present(db, data_dir, upload)
+    ):
+        return {"status": upload["status"], "skipped": True}
+
+    directory = _published_dir(data_dir, upload["event_id"], upload_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    preview_tmp = directory / "preview.tmp.mp4"
+    poster_tmp = directory / "poster.tmp.jpg"
+    try:
+        info = video_module.probe_video(original_path)
+        video_module.transcode_preview(original_path, preview_tmp)
+        preview_bytes = preview_tmp.read_bytes()
+        preview_info = video_module.probe_video(preview_tmp)
+        preview_width = int(preview_info["width"])
+        preview_height = int(preview_info["height"])
+        preview_path = directory / "preview.mp4"
+        os.replace(preview_tmp, preview_path)
+
+        video_module.extract_poster(preview_path, poster_tmp)
+        poster_raw = poster_tmp.read_bytes()
+        cleaned_poster = _clean_original(poster_raw, "jpeg")
+        with Image.open(io.BytesIO(cleaned_poster)) as poster_image:
+            poster_width, poster_height = poster_image.size
+        poster_path = directory / "poster.jpg"
+        _write_atomic(poster_path, cleaned_poster)
+
+        thumb_payload, thumb_width, thumb_height = _make_variant(
+            cleaned_poster, THUMB_MAX_EDGE
+        )
+        thumb_path = directory / "poster_thumb.jpg"
+        _write_atomic(thumb_path, thumb_payload)
+
+        renditions = {
+            "preview": (
+                preview_path,
+                preview_bytes,
+                preview_width,
+                preview_height,
+            ),
+            "poster": (
+                poster_path,
+                cleaned_poster,
+                poster_width,
+                poster_height,
+            ),
+            "poster_thumb": (
+                thumb_path,
+                thumb_payload,
+                thumb_width,
+                thumb_height,
+            ),
+        }
+        for variant_kind, (path, payload, v_width, v_height) in renditions.items():
+            db.upsert_variant(
+                upload_id,
+                variant_kind,
+                path.relative_to(data_dir).as_posix(),
+                _sha256(payload),
+                v_width,
+                v_height,
+                len(payload),
+            )
+        db.update_upload_video_meta(
+            upload_id,
+            duration_s=info.get("duration_s"),
+            video_codec=info.get("video_codec"),
+        )
+    except (video_module.VideoError, Exception) as exc:
+        log.warning("video %s: publish failed: %s", upload_id, exc)
+        return _fail(db, data_dir, upload, sha256=digest)
+    finally:
+        preview_tmp.unlink(missing_ok=True)
+        poster_tmp.unlink(missing_ok=True)
+
+    db.update_upload_pipeline(
+        upload_id,
+        sha256=digest,
+        status=db_module.STATUS_ACTIVE,
+        width=preview_width,
+        height=preview_height,
+        taken_at=None,
+        pipeline_version=PIPELINE_VERSION,
+    )
+    log.info(
+        "video %s: published (%s, %dx%d)",
+        upload_id,
+        info.get("video_codec"),
+        preview_width,
+        preview_height,
+    )
     if sweep_after:
         sweep_event(db, data_dir, upload["event_id"])
     return {"status": db_module.STATUS_ACTIVE, "skipped": False}

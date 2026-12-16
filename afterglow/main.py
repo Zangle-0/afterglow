@@ -22,13 +22,17 @@ from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import pipeline, security
+import logging
+
+from . import pipeline, security, video
 from .config import Settings, get_settings
 from .db import STATUS_ACTIVE, Database
 from .uploads import UploadRejected, sanitize_label, store_upload
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 ADMIN_COOKIE = "pa_admin"
+
+log = logging.getLogger("afterglow.main")
 
 
 def _qr_data_uri(url: str) -> str:
@@ -51,6 +55,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # orphans out, missing variants regenerated, legacy T1 uploads
     # published (or marked publish_failed) for the first time.
     pipeline.sweep_all(db, settings.data_dir)
+    missing_tools = video.missing_media_tools()
+    if missing_tools:
+        log.critical(
+            "Media tools missing from PATH: %s; video processing and health check will fail",
+            ", ".join(missing_tools),
+        )
 
     # -- helpers -----------------------------------------------------
 
@@ -86,7 +96,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # -- health ------------------------------------------------------
 
     @app.get("/healthz")
-    def healthz() -> dict:
+    def healthz():
+        missing = video.missing_media_tools()
+        if missing:
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "error": "ffmpeg_unavailable",
+                    "missing": missing,
+                },
+                status_code=503,
+            )
         return {"status": "ok"}
 
     # -- admin -------------------------------------------------------
@@ -278,7 +298,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = settings.data_dir / variant["path"]
         if not path.is_file():
             return JSONResponse({"detail": "Not found."}, status_code=404)
-        media_type = "image/png" if path.suffix == ".png" else "image/jpeg"
+        if path.suffix == ".png":
+            media_type = "image/png"
+        elif path.suffix == ".mp4":
+            media_type = "video/mp4"
+        else:
+            media_type = "image/jpeg"
         return FileResponse(
             path,
             media_type=media_type,
@@ -357,7 +382,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         label = sanitize_label(nickname)
         dest_dir = settings.data_dir / "events" / event_id / "uploads" / label
         try:
-            stored_path, size, content_type, sha256 = await store_upload(
+            stored_path, size, content_type, sha256, kind = await store_upload(
                 file, dest_dir, settings.max_upload_bytes
             )
         except UploadRejected as exc:
@@ -372,6 +397,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             size_bytes=size,
             content_type=content_type,
             sha256=sha256,
+            kind=kind,
+            task_state="done",
         )
         # Publish synchronously: a guest's success means the photo is
         # on the wall. A file that cannot be cleaned safely is kept
