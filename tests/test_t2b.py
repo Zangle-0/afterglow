@@ -790,6 +790,14 @@ def test_chunk_api_contract_errors_and_shapes(env):
     bad_index = put_chunk(client, event_id, s3, 5, b"0123456789")
     assert bad_index.status_code == 400
     assert bad_index.json()["error"]["code"] == "invalid_request"
+    non_int_index = put_chunk(client, event_id, s3, "abc", b"0123456789")
+    assert non_int_index.status_code == 400
+    assert non_int_index.json()["error"]["code"] == "invalid_request"
+    bad_upload_id = client.get(
+        f"/api/v1/events/{event_id}/uploads/not-a-number/status"
+    )
+    assert bad_upload_id.status_code == 400
+    assert bad_upload_id.json()["error"]["code"] == "invalid_request"
 
 
 def test_healthz_reports_missing_ffmpeg(env, monkeypatch):

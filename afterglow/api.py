@@ -118,11 +118,15 @@ def register_api_routes(
     # -- status (polling) -------------------------------------------
 
     @app.get("/api/v1/events/{event_id}/uploads/{upload_id}/status")
-    def upload_status(request: Request, event_id: str, upload_id: int):
+    def upload_status(request: Request, event_id: str, upload_id: str):
         _, error = guest_event(request, event_id)
         if error is not None:
             return error
-        upload = db.get_upload(upload_id)
+        try:
+            parsed_upload_id = int(upload_id)
+        except ValueError:
+            return api_error(400, "invalid_request", "Invalid upload id.")
+        upload = db.get_upload(parsed_upload_id)
         if upload is None or upload["event_id"] != event_id:
             return api_error(404, "not_found", "Not found.")
         return {
@@ -189,18 +193,23 @@ def register_api_routes(
         "/api/v1/events/{event_id}/uploads/{session_id}/chunks/{index}"
     )
     async def upload_chunk(
-        request: Request, event_id: str, session_id: str, index: int
+        request: Request, event_id: str, session_id: str, index: str
     ):
         _, session, error = open_session_or_error(
             request, event_id, session_id
         )
         if error is not None:
             return error
+        try:
+            parsed_index = int(index)
+        except ValueError:
+            return api_error(400, "invalid_request", "Invalid chunk index.")
         total_chunks = sessions.chunk_count(session["total_size"])
-        if index < 0 or index >= total_chunks:
+        if parsed_index < 0 or parsed_index >= total_chunks:
             return api_error(
                 400, "invalid_request", "Chunk index out of range."
             )
+        index = parsed_index
         payload = await request.body()
         if len(payload) > session["chunk_size"]:
             return api_error(400, "invalid_request", "Chunk is too large.")
