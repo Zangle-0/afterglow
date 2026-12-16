@@ -90,6 +90,33 @@ def _parse_json_object(raw) -> dict | None:
     return raw if isinstance(raw, dict) else None
 
 
+async def _read_body_exact(request: Request, expected: int) -> bytes | None:
+    """Read a request body only up to the expected byte count.
+
+    Oversized requests are rejected before buffering the full body in
+    memory; both Content-Length and streamed bodies are bounded.
+    """
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > expected:
+                return None
+        except ValueError:
+            pass
+    chunks: list[bytes] = []
+    total = 0
+    async for piece in request.stream():
+        if not piece:
+            continue
+        total += len(piece)
+        if total > expected:
+            return None
+        chunks.append(piece)
+    if total != expected:
+        return None
+    return b"".join(chunks)
+
+
 def _looks_like_video(filename: str) -> bool:
     return Path(filename).suffix.lower() in _VIDEO_SUFFIXES
 
@@ -293,11 +320,11 @@ def register_api_routes(
                 400, "invalid_request", "Chunk index out of range."
             )
         index = parsed_index
-        payload = await request.body()
         expected = session["chunk_size"]
         if index == total_chunks - 1:
             expected = session["total_size"] - index * session["chunk_size"]
-        if len(payload) != expected:
+        payload = await _read_body_exact(request, expected)
+        if payload is None:
             return api_error(
                 400, "invalid_request", "Chunk size does not match."
             )

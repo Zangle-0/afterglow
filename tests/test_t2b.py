@@ -1408,6 +1408,43 @@ def test_chunk_length_validation_missing_chunks_and_complete_idempotent(env):
     assert closed.json()["error"]["code"] == "session_closed"
 
 
+def test_chunk_body_limit_rejects_oversized_before_buffering(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    init = init_upload(client, event_id, "tiny.jpg", 10)
+    session_id = init.json()["session_id"]
+    url = f"/api/v1/events/{event_id}/uploads/{session_id}/chunks/0"
+
+    # Content-Length path: a 1 MiB body for a 10-byte chunk is rejected.
+    huge = client.put(
+        url,
+        content=b"X" * (1024 * 1024),
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert huge.status_code == 400
+    assert huge.json()["error"]["code"] == "invalid_request"
+
+    # Streamed/chunked path without Content-Length is also bounded.
+    def chunks():
+        yield b"X" * 6
+        yield b"Y" * 6
+
+    streamed = client.put(
+        url,
+        content=chunks(),
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert streamed.status_code == 400
+    assert streamed.json()["error"]["code"] == "invalid_request"
+
+    # No partial file was committed by rejected attempts.
+    info = client.get(f"/api/v1/events/{event_id}/uploads/{session_id}")
+    assert info.status_code == 200
+    assert info.json()["received_chunks"] == []
+    assert client.put(url, content=b"0123456789").status_code == 200
+
+
 def test_complete_validation_failures_abort_session_and_cleanup(env):
     client, settings = env
     login(client)
