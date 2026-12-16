@@ -12,6 +12,9 @@ Schema history:
   the published renditions. Existing T1 databases are migrated in
   place at startup; the migration is idempotent and backfills
   media_token and sha256 for rows that predate the columns.
+- T2b: uploads gains kind, duration_s, video_codec and task_state;
+  adds the durable tasks queue and resumable upload_sessions tables.
+  Restart recovery resets leftover running tasks to queued.
 
 Upload status values:
 - "active": published (or not yet processed); media may be served.
@@ -54,7 +57,11 @@ CREATE TABLE IF NOT EXISTS uploads (
     width             INTEGER,
     height            INTEGER,
     taken_at          TEXT,
-    pipeline_version  INTEGER
+    pipeline_version  INTEGER,
+    kind              TEXT NOT NULL DEFAULT 'photo',
+    duration_s        REAL,
+    video_codec       TEXT,
+    task_state        TEXT NOT NULL DEFAULT 'done'
 );
 
 CREATE TABLE IF NOT EXISTS variants (
@@ -68,7 +75,33 @@ CREATE TABLE IF NOT EXISTS variants (
     PRIMARY KEY (upload_id, kind)
 );
 
+CREATE TABLE IF NOT EXISTS tasks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    upload_id   INTEGER NOT NULL REFERENCES uploads(id),
+    type        TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'queued',
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    last_error  TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS upload_sessions (
+    id             TEXT PRIMARY KEY,
+    event_id       TEXT NOT NULL REFERENCES events(id),
+    guest_name     TEXT NOT NULL,
+    filename       TEXT NOT NULL,
+    total_size     INTEGER NOT NULL,
+    received_bytes INTEGER NOT NULL DEFAULT 0,
+    chunk_size     INTEGER NOT NULL,
+    state          TEXT NOT NULL DEFAULT 'open',
+    created_at     TEXT NOT NULL,
+    expires_at     TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_uploads_event ON uploads(event_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state, id);
+CREATE INDEX IF NOT EXISTS idx_sessions_event ON upload_sessions(event_id, state);
 """
 
 # Columns added by the T2a migration: name -> ALTER TABLE definition.
@@ -82,9 +115,34 @@ _T2A_UPLOAD_COLUMNS = {
     "pipeline_version": "INTEGER",
 }
 
+# Columns added by the T2b migration: name -> ALTER TABLE definition.
+_T2B_UPLOAD_COLUMNS = {
+    "kind": "TEXT NOT NULL DEFAULT 'photo'",
+    "duration_s": "REAL",
+    "video_codec": "TEXT",
+    "task_state": "TEXT NOT NULL DEFAULT 'done'",
+}
+
 STATUS_ACTIVE = "active"
 STATUS_DELETED = "deleted"
 STATUS_PUBLISH_FAILED = "publish_failed"
+
+TASK_QUEUED = "queued"
+TASK_RUNNING = "running"
+TASK_DONE = "done"
+TASK_FAILED = "failed"
+
+UPLOAD_TASK_QUEUED = "queued"
+UPLOAD_TASK_PROCESSING = "processing"
+UPLOAD_TASK_DONE = "done"
+UPLOAD_TASK_FAILED = "failed"
+
+SESSION_OPEN = "open"
+SESSION_COMPLETE = "complete"
+SESSION_ABORTED = "aborted"
+
+# Maximum automatic attempts for a task: 1 initial run + 2 retries.
+MAX_TASK_ATTEMPTS = 3
 
 
 def utc_now_iso() -> str:
@@ -115,22 +173,27 @@ class Database:
             conn.executescript(SCHEMA)
             self._migrate(conn)
             self._backfill(conn)
+            self._reset_running_tasks(conn)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
         return conn
 
     # -- migration ---------------------------------------------------
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
-        """Add T2a columns to a T1 uploads table; safe to run repeatedly."""
+        """Add T2a/T2b columns to uploads; safe to run repeatedly."""
         existing = {
             row["name"]
             for row in conn.execute("PRAGMA table_info(uploads)").fetchall()
         }
-        for column, definition in _T2A_UPLOAD_COLUMNS.items():
+        for column, definition in {
+            **_T2A_UPLOAD_COLUMNS,
+            **_T2B_UPLOAD_COLUMNS,
+        }.items():
             if column not in existing:
                 conn.execute(
                     f"ALTER TABLE uploads ADD COLUMN {column} {definition}"
@@ -139,6 +202,18 @@ class Database:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_uploads_token"
             " ON uploads(event_id, media_token)"
+        )
+
+    def _reset_running_tasks(self, conn: sqlite3.Connection) -> None:
+        """Process restart recovery: running tasks go back to queued."""
+        now = utc_now_iso()
+        conn.execute(
+            "UPDATE tasks SET state = ?, updated_at = ? WHERE state = ?",
+            (TASK_QUEUED, now, TASK_RUNNING),
+        )
+        conn.execute(
+            "UPDATE uploads SET task_state = ? WHERE task_state = ?",
+            (UPLOAD_TASK_QUEUED, UPLOAD_TASK_PROCESSING),
         )
 
     def _backfill(self, conn: sqlite3.Connection) -> None:
@@ -204,13 +279,15 @@ class Database:
         size_bytes: int,
         content_type: str,
         sha256: str | None = None,
+        kind: str = "photo",
+        task_state: str = UPLOAD_TASK_QUEUED,
     ) -> int:
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO uploads (event_id, uploader_label,"
                 " original_filename, stored_path, size_bytes, content_type,"
-                " created_at, sha256, status, media_token)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " created_at, sha256, status, media_token, kind, task_state)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     event_id,
                     uploader_label,
@@ -222,6 +299,8 @@ class Database:
                     sha256,
                     STATUS_ACTIVE,
                     new_media_token(),
+                    kind,
+                    task_state,
                 ),
             )
             return int(cur.lastrowid)
@@ -289,6 +368,198 @@ class Database:
                 "UPDATE uploads SET status = ? WHERE id = ?",
                 (status, upload_id),
             )
+
+    def set_upload_task_state(self, upload_id: int, task_state: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE uploads SET task_state = ? WHERE id = ?",
+                (task_state, upload_id),
+            )
+
+    def update_upload_video_meta(
+        self,
+        upload_id: int,
+        *,
+        duration_s: float | None,
+        video_codec: str | None,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE uploads SET duration_s = ?, video_codec = ? WHERE id = ?",
+                (duration_s, video_codec, upload_id),
+            )
+
+    # -- task queue --------------------------------------------------
+
+    def create_task(self, upload_id: int, task_type: str) -> int:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO tasks (upload_id, type, state, attempts,"
+                " last_error, created_at, updated_at)"
+                " VALUES (?, ?, ?, 0, NULL, ?, ?)",
+                (upload_id, task_type, TASK_QUEUED, now, now),
+            )
+            conn.execute(
+                "UPDATE uploads SET task_state = ? WHERE id = ?",
+                (UPLOAD_TASK_QUEUED, upload_id),
+            )
+            return int(cur.lastrowid)
+
+    def get_task(self, task_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_tasks(self, upload_id: int) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM tasks WHERE upload_id = ? ORDER BY id",
+                (upload_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def claim_next_task(self) -> dict | None:
+        """Atomically move the oldest queued task to running."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE state = ? ORDER BY id LIMIT 1",
+                (TASK_QUEUED,),
+            ).fetchone()
+            if row is None:
+                return None
+            attempts = int(row["attempts"]) + 1
+            now = utc_now_iso()
+            conn.execute(
+                "UPDATE tasks SET state = ?, attempts = ?, updated_at = ?"
+                " WHERE id = ?",
+                (TASK_RUNNING, attempts, now, row["id"]),
+            )
+            conn.execute(
+                "UPDATE uploads SET task_state = ? WHERE id = ?",
+                (UPLOAD_TASK_PROCESSING, row["upload_id"]),
+            )
+            task = dict(row)
+            task.update(state=TASK_RUNNING, attempts=attempts, updated_at=now)
+            return task
+
+    def complete_task(self, task_id: int, upload_id: int) -> None:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET state = ?, updated_at = ?, last_error = NULL"
+                " WHERE id = ?",
+                (TASK_DONE, now, task_id),
+            )
+            conn.execute(
+                "UPDATE uploads SET task_state = ? WHERE id = ?",
+                (UPLOAD_TASK_DONE, upload_id),
+            )
+
+    def record_task_failure(self, task_id: int, upload_id: int, error: str) -> bool:
+        """Schedule a retry or mark failed. Returns True if requeued."""
+        now = utc_now_iso()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT attempts FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            attempts = int(row["attempts"]) if row else MAX_TASK_ATTEMPTS
+            if attempts < MAX_TASK_ATTEMPTS:
+                conn.execute(
+                    "UPDATE tasks SET state = ?, last_error = ?, updated_at = ?"
+                    " WHERE id = ?",
+                    (TASK_QUEUED, error, now, task_id),
+                )
+                conn.execute(
+                    "UPDATE uploads SET task_state = ? WHERE id = ?",
+                    (UPLOAD_TASK_QUEUED, upload_id),
+                )
+                return True
+            conn.execute(
+                "UPDATE tasks SET state = ?, last_error = ?, updated_at = ?"
+                " WHERE id = ?",
+                (TASK_FAILED, error, now, task_id),
+            )
+            conn.execute(
+                "UPDATE uploads SET task_state = ?, status = ? WHERE id = ?",
+                (UPLOAD_TASK_FAILED, STATUS_PUBLISH_FAILED, upload_id),
+            )
+            return False
+
+    # -- resumable upload sessions -----------------------------------
+
+    def create_upload_session(
+        self,
+        *,
+        session_id: str,
+        event_id: str,
+        guest_name: str,
+        filename: str,
+        total_size: int,
+        chunk_size: int,
+        expires_at: str,
+    ) -> dict:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO upload_sessions (id, event_id, guest_name,"
+                " filename, total_size, received_bytes, chunk_size, state,"
+                " created_at, expires_at)"
+                " VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
+                (
+                    session_id,
+                    event_id,
+                    guest_name,
+                    filename,
+                    total_size,
+                    chunk_size,
+                    SESSION_OPEN,
+                    utc_now_iso(),
+                    expires_at,
+                ),
+            )
+        return self.get_upload_session(event_id, session_id)
+
+    def get_upload_session(self, event_id: str, session_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM upload_sessions WHERE id = ? AND event_id = ?",
+                (session_id, event_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def update_session_received(self, session_id: str, received_bytes: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE upload_sessions SET received_bytes = ? WHERE id = ?",
+                (received_bytes, session_id),
+            )
+
+    def set_session_state(self, session_id: str, state: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE upload_sessions SET state = ? WHERE id = ?",
+                (state, session_id),
+            )
+
+    def list_sessions(self, *, event_id: str | None = None, state: str | None = None) -> list[dict]:
+        sql = "SELECT * FROM upload_sessions"
+        clauses = []
+        params: list = []
+        if event_id is not None:
+            clauses.append("event_id = ?")
+            params.append(event_id)
+        if state is not None:
+            clauses.append("state = ?")
+            params.append(state)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at"
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
 
     # -- variants ----------------------------------------------------
 
