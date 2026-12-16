@@ -34,6 +34,8 @@
   <img src="{{ public_qr }}" alt="QR code for the public guest upload page">
   <p class="muted">{{ public_url }}</p>
 </div>
+{% else %}
+<p class="muted">Public URL is not configured — LAN-only mode (showing the LAN QR code).</p>
 {% endif %}
 
 <form method="post" action="/admin/events/{{ event.id }}/toggle-upload">
@@ -58,6 +60,7 @@
       [{{ u.kind }}] {{ u.original_filename }} by {{ u.uploader_label }}
       — status: {{ u.status }}, task: {{ u.task_state }}
       {% if u.status == "publish_failed" %}(publish_failed: not served){% endif %}
+      {% if u.last_error %}<span class="muted">— {{ u.last_error }}</span>{% endif %}
       {% if u.status != "deleted" %}
       <a href="/media/{{ event.id }}/{{ u.media_token }}/original">Download original</a>
       {% if u.kind == "video" and u.status == "active" and u.task_state == "done" %}

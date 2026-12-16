@@ -1890,6 +1890,99 @@ def test_startup_sweep_defers_missing_video_variants_to_queue(tmp_path):
     assert len(db.list_tasks(upload_id)) == 1
 
 
+def test_event_page_lan_only_and_public_qr_modes(env, monkeypatch):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    lan_page = client.get(f"/admin/events/{event_id}")
+    assert "LAN-only" in lan_page.text
+    assert "Public link" not in lan_page.text
+    assert lan_page.text.count('alt="QR code') == 1
+
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.com/album")
+    settings2 = Settings()
+    client2 = TestClient(create_app(settings2))
+    client2.post("/admin/login", data={"password": "test-admin-password"})
+    both_page = client2.get(f"/admin/events/{event_id}")
+    assert "Public link" in both_page.text
+    assert "https://example.com/album/e/" + event_id in both_page.text
+    assert both_page.text.count('alt="QR code') == 2
+    assert "LAN-only" not in both_page.text
+
+
+def test_admin_home_event_overview_counts_and_latest_upload(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    photo = client.post(
+        f"/e/{event_id}/upload",
+        files={"file": ("a.jpg", jpeg_bytes(), "image/jpeg")},
+        data={"nickname": "Alex"},
+    )
+    assert photo.status_code == 200
+    db = Database(settings.db_path)
+    stored = settings.data_dir / "events" / event_id / "uploads" / "Alex" / "v.mp4"
+    stored.parent.mkdir(parents=True, exist_ok=True)
+    stored.write_bytes(b"video")
+    db.add_upload(
+        event_id=event_id,
+        uploader_label="Alex",
+        original_filename="v.mp4",
+        stored_path=stored.relative_to(settings.data_dir).as_posix(),
+        size_bytes=5,
+        content_type="video/mp4",
+        sha256="v",
+        kind="video",
+        status="processing",
+        task_state="processing",
+    )
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "2 upload(s)" in home.text
+    assert "1 photo(s), 1 video(s)" in home.text
+    assert "last upload 20" in home.text
+
+
+def test_guest_upload_page_batch_states_retry_and_closed(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    page = client.get(f"/e/{event_id}")
+    assert page.status_code == 200
+    assert 'id="files"' in page.text and "multiple" in page.text
+    assert "createFileRow" in page.text
+    assert "Waiting…" in page.text
+    assert "Processing…" in page.text
+    assert "upload-retry" in page.text
+    assert "on the wall" in page.text
+
+    client.post(f"/admin/events/{event_id}/toggle-upload")
+    closed = client.get(f"/e/{event_id}")
+    assert "Uploads are closed for this event" in closed.text
+    assert "createFileRow" not in closed.text
+
+
+def test_failed_upload_error_reason_visible_to_host(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    broken = b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9"
+    resp = client.post(
+        f"/e/{event_id}/upload",
+        files={"file": ("broken.jpg", broken, "image/jpeg")},
+        data={"nickname": "Alex"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["published"] is False
+    db = Database(settings.db_path)
+    upload_id = resp.json()["upload_id"]
+    task = db.list_tasks(upload_id)[-1]
+    assert task["last_error"]
+    assert task["last_error"] != "publish_failed"
+    page = client.get(f"/admin/events/{event_id}")
+    assert task["last_error"][:20] in page.text
+
+
 def test_poster_short_clip_uses_midpoint(tmp_path):
     from afterglow import video as video_module
 

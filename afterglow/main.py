@@ -240,6 +240,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else ""
         )
         uploads = db.list_uploads(event_id)
+        for upload in uploads:
+            tasks = db.list_tasks(upload["id"])
+            upload["last_error"] = (
+                tasks[-1].get("last_error") if tasks else None
+            )
         missing_tools = video.missing_media_tools()
         return templates.TemplateResponse(
             request,

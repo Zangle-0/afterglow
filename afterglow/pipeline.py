@@ -231,7 +231,7 @@ def process_upload(
         data = original_path.read_bytes()
     except OSError as exc:
         log.warning("upload %s: original unreadable: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=None)
+        return _fail(db, data_dir, upload, sha256=None, error=f"original unreadable: {exc}")
 
     digest = _sha256(data)
     if (
@@ -246,7 +246,7 @@ def process_upload(
     kind = detect_kind(data[:16])
     if kind is None:
         log.warning("upload %s: unrecognised image type", upload_id)
-        return _fail(db, data_dir, upload, sha256=digest)
+        return _fail(db, data_dir, upload, sha256=digest, error="unrecognised image type")
 
     try:
         probe = _open_image(data)
@@ -264,10 +264,10 @@ def process_upload(
         }
     except PublishFailed as exc:
         log.warning("upload %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest)
+        return _fail(db, data_dir, upload, sha256=digest, error=str(exc))
     except Exception as exc:  # decode/encode surprises must not publish
         log.warning("upload %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest)
+        return _fail(db, data_dir, upload, sha256=digest, error=str(exc))
 
     current = db.get_upload(upload_id)
     if current is None or current["status"] == db_module.STATUS_DELETED:
@@ -276,7 +276,7 @@ def process_upload(
         variants = _write_renditions(data_dir, upload, renditions)
     except Exception as exc:
         log.warning("upload %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest)
+        return _fail(db, data_dir, upload, sha256=digest, error=str(exc))
 
     if not db.finalize_upload_pipeline(
         upload_id,
@@ -314,7 +314,7 @@ def _process_video(
         data = original_path.read_bytes()
     except OSError as exc:
         log.warning("video %s: original unreadable: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=None)
+        return _fail(db, data_dir, upload, sha256=None, error=f"original unreadable: {exc}")
 
     digest = _sha256(data)
     if (
@@ -369,7 +369,7 @@ def _process_video(
             }
         except Exception as exc:
             log.warning("video %s: publish failed: %s", upload_id, exc)
-            return _fail(db, data_dir, upload, sha256=digest)
+            return _fail(db, data_dir, upload, sha256=digest, error=str(exc))
 
     current = db.get_upload(upload_id)
     if current is None or current["status"] == db_module.STATUS_DELETED:
@@ -378,7 +378,7 @@ def _process_video(
         variants = _write_renditions(data_dir, upload, renditions)
     except Exception as exc:
         log.warning("video %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest)
+        return _fail(db, data_dir, upload, sha256=digest, error=str(exc))
 
     if not db.finalize_upload_pipeline(
         upload_id,
@@ -408,7 +408,14 @@ def _process_video(
     return {"status": db_module.STATUS_ACTIVE, "skipped": False}
 
 
-def _fail(db: Database, data_dir: Path, upload: dict, *, sha256: str | None) -> dict:
+def _fail(
+    db: Database,
+    data_dir: Path,
+    upload: dict,
+    *,
+    sha256: str | None,
+    error: str | None = None,
+) -> dict:
     current = db.get_upload(upload["id"])
     _remove_variant_files(db, data_dir, upload)
     if current is not None and current["status"] == db_module.STATUS_DELETED:
@@ -424,7 +431,11 @@ def _fail(db: Database, data_dir: Path, upload: dict, *, sha256: str | None) -> 
     if not updated:
         _remove_variant_files(db, data_dir, upload)
         return {"status": db_module.STATUS_DELETED, "skipped": True}
-    return {"status": db_module.STATUS_PUBLISH_FAILED, "skipped": False}
+    return {
+        "status": db_module.STATUS_PUBLISH_FAILED,
+        "skipped": False,
+        "error": error or "publish_failed",
+    }
 
 
 def delete_upload(db: Database, data_dir: Path, upload_id: int) -> bool:

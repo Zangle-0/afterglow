@@ -109,15 +109,17 @@ class TaskWorker:
             if status in (STATUS_ACTIVE, "deleted"):
                 self.db.complete_task(int(task["id"]), upload_id)
                 return
+            message = result.get("error") or "publish_failed"
             retried = self.db.record_task_failure(
-                int(task["id"]), upload_id, "publish_failed"
+                int(task["id"]), upload_id, message
             )
             log.warning(
-                "task %s upload %s failed (attempt %s/%s)",
+                "task %s upload %s failed (attempt %s/%s): %s",
                 task["id"],
                 upload_id,
                 task["attempts"],
                 3,
+                message,
             )
             if retried:
                 self.wake()

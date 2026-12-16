@@ -273,7 +273,12 @@ class Database:
     def list_events(self) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT e.*, COUNT(u.id) AS upload_count"
+                "SELECT e.*, COUNT(u.id) AS upload_count,"
+                " COALESCE(SUM(CASE WHEN u.id IS NOT NULL AND u.kind != 'video'"
+                " THEN 1 ELSE 0 END), 0) AS photo_count,"
+                " COALESCE(SUM(CASE WHEN u.kind = 'video' THEN 1 ELSE 0 END), 0)"
+                " AS video_count,"
+                " MAX(u.created_at) AS last_upload_at"
                 " FROM events e LEFT JOIN uploads u ON u.event_id = e.id"
                 " GROUP BY e.id ORDER BY e.created_at DESC"
             ).fetchall()

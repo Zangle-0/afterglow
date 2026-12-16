@@ -21,9 +21,11 @@
   {% for e in events %}
   <li>
     <a href="/admin/events/{{ e.id }}">{{ e.name }}</a>
-    <span class="muted">— {{ e.upload_count }} upload(s),
+    <span class="muted">— {{ e.upload_count }} upload(s)
+      ({{ e.photo_count }} photo(s), {{ e.video_count }} video(s)),
       uploads {{ "open" if e.upload_open else "closed" }},
-      created {{ e.created_at }}</span>
+      created {{ e.created_at }},
+      last upload {{ e.last_upload_at or "—" }}</span>
   </li>
   {% endfor %}
 </ul>
