@@ -1,0 +1,29 @@
+# Runtime data (SQLite database + uploaded originals) — never commit
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Secrets / local config
+.env
+.env.*
+!.env.example
+
+# Logs and internal build notes
+*.log
+BUILD-LOG*.md
+build-log*.md
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,26 @@
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    DATA_DIR=/app/data \
+    PORT=8000
+
+WORKDIR /app
+
+COPY pyproject.toml README.md ./
+COPY party_album ./party_album
+
+RUN pip install --no-cache-dir . \
+    && mkdir -p /app/data \
+    && useradd --create-home --uid 10001 appuser \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
+EXPOSE 8000
+VOLUME ["/app/data"]
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
+    CMD python -c "import urllib.request,os; urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8000')+'/healthz', timeout=4)" || exit 1
+
+CMD ["sh", "-c", "uvicorn party_album.main:app --host 0.0.0.0 --port ${PORT}"]

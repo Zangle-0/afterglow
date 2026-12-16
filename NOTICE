@@ -1,0 +1,21 @@
+party-album
+Copyright 2026 Zangle
+
+This product includes software developed by the party-album project.
+
+Third-party components
+----------------------
+
+This project is designed to incorporate portions of Fussel
+(https://github.com/cbenning/fussel), a static photo gallery generator
+by Christopher Benninger, distributed under the MIT License
+(see LICENSE-MIT).
+
+As of the T1 skeleton, no Fussel code has been copied into this
+repository yet. When Fussel-derived code is introduced (planned from
+the T2 media-pipeline milestone onward), it will live under
+third-party/fussel/ (or clearly marked derived directories), retain
+its original MIT copyright notices, and be documented in
+third-party/fussel/UPSTREAM.md with the pinned upstream commit and a
+per-file mapping of modifications. All other code in this repository
+is licensed under the Apache License 2.0 (see LICENSE).
