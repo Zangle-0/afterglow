@@ -19,7 +19,7 @@ from pathlib import Path
 
 import qrcode
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from . import pipeline, security
@@ -207,6 +207,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.set_upload_open(event_id, not bool(event["upload_open"]))
         return RedirectResponse(
             url=f"/admin/events/{event_id}", status_code=303
+        )
+
+    # -- media -------------------------------------------------------
+
+    @app.get("/media/{event_id}/{media_token}/{kind}")
+    def media(request: Request, event_id: str, media_token: str, kind: str):
+        """Serve one published variant, authenticated per request.
+
+        Every mismatch (unknown event, locked passcode event, wrong
+        token, unknown kind, deleted or failed upload, missing
+        file) answers 404 so the route leaks nothing about what
+        exists. Originals have no route at all.
+        """
+        if kind not in pipeline.VARIANT_KINDS:
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        event = db.get_event(event_id)
+        if event is None or not event_unlocked(request, event):
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        upload = db.get_upload_by_token(event_id, media_token)
+        if upload is None or upload["status"] != STATUS_ACTIVE:
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        variant = db.get_variant(upload["id"], kind)
+        if variant is None:
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        path = settings.data_dir / variant["path"]
+        if not path.is_file():
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        media_type = "image/png" if path.suffix == ".png" else "image/jpeg"
+        return FileResponse(
+            path,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     # -- guest -------------------------------------------------------
