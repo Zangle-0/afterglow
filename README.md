@@ -7,37 +7,61 @@ own server, organized per event and per guest.
 
 > *Afterglow — everyone's photos, one shared memory.*
 
-## Status: T1 skeleton
+## Status: T2a publish pipeline
 
-This milestone proves one chain end to end: **create event → scan QR
-→ upload a photo → file on disk + database record**.
+The chain now runs end to end: **create event → scan QR → upload a
+photo → location data stripped → published variants served through
+an authenticated media route**.
 
 What works today:
 
 - Docker Compose deployment with a health check; data persists in a
-  mounted volume (SQLite + uploaded files).
+  mounted volume (SQLite + uploaded files). Note: the Docker image
+  build itself is not yet verified on a Docker host (the package
+  install path it uses is covered by tests; image build verification
+  is tracked for the release milestone).
 - Host creates events (random, unguessable event IDs; optional guest
   passcode; uploads can be opened/closed). Host access uses a single
   admin password from the environment — there is no account system.
-- Guests upload JPEG/PNG photos without registering. Type is checked
-  by magic bytes, size is capped, files are stored under
-  `data/events/<event_id>/uploads/<guest-name>/` with timestamped
-  names, and every upload is recorded in SQLite.
+- Guests upload JPEG, PNG and HEIC photos without registering. Type
+  is checked by magic bytes (HEIC additionally by its ISO-BMFF brand,
+  so MP4 files are rejected), size is capped, originals are stored
+  under `data/events/<event_id>/uploads/<guest-name>/` and recorded
+  in SQLite with a content hash. Originals are never served over
+  HTTP.
+- Every accepted photo is published synchronously: location data is
+  stripped by the vendored Fussel privacy package (allow-list
+  rebuild, image data never re-encoded; HEIC is decoded to JPEG
+  first and the HEIC file itself is never published), then three
+  renditions are generated — publish (full size), medium (1280px)
+  and thumb (480px). A photo that cannot be cleaned safely is kept
+  on disk, marked `publish_failed`, shown to the host, and never
+  served.
+- Variants are served only via `GET /media/<event>/<token>/<kind>`,
+  authenticated per request (host session or the event's unlock
+  cookie; the 128-bit token is required either way). Every mismatch
+  answers 404.
+- The host can delete a photo (variants removed at once, original
+  kept) and restore it (variants regenerated). A sweep reconciles
+  published files with the database at startup and after each
+  pipeline run: orphans are removed, missing variants regenerated,
+  and re-uploading changed contents under the same name refreshes
+  the variants via the content-hash manifest.
 - QR page for the host: LAN QR code first (fast on-site uploads),
   optional public URL QR code when `PUBLIC_BASE_URL` is configured.
+  The event page lists collected photos with thumbnails and
+  delete/restore controls.
 - Mobile upload page: nickname is remembered on the device, uploads
   show per-file success/failure.
 
-## Known limitations of T1 (by design, later milestones)
+## Known limitations (by design, later milestones)
 
-- **JPEG/PNG only.** No HEIC, no video, no resumable uploads yet.
-- **No gallery or live wall yet.** Uploaded originals are *not*
-  served over HTTP at all in T1 — there is no direct link to any
-  uploaded file. The static gallery (built on Fussel) arrives in T3.
-- **No GPS/metadata stripping yet.** Originals are stored as
-  uploaded; because they are never served, nothing leaks. The
-  metadata-scrubbing pipeline (Fussel's privacy package) lands in T2
-  before any photo is published.
+- **No video or resumable uploads yet** (T2b), and processing is
+  synchronous: a 12 MB photo took about 2 seconds to process on
+  the test machine before its upload completed.
+- **No gallery or live wall yet.** Published variants are reachable
+  through the media route and the host's event page; the static
+  gallery (built on Fussel) arrives in T3.
 - No guestbook, moderation queue, ZIP download, or face grouping yet.
 - Single shared admin password; keep the admin surface on your LAN
   or behind your own reverse proxy/TLS.
@@ -73,22 +97,23 @@ Health check: `GET /healthz` returns `{"status": "ok"}`.
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[test]"
-ADMIN_PASSWORD=dev-password uvicorn party_album.main:app --reload
+ADMIN_PASSWORD=dev-password uvicorn afterglow.main:app --reload
 pytest -q
 bash scripts/privacy_guard.sh
 ```
 
 ## Roadmap
 
-- **T2** media pipeline: content-hash manifest + full sweep, then
-  HEIC transcoding and video posters/previews (Fussel-derived).
+- **T2b** video posters/previews, resumable uploads, background
+  task queue (HEIC transcoding landed in T2a).
 - **T3** static gallery + live wall (Fussel React front end).
-- **T4** guestbook wall + host management (delete/pin).
+- **T4** guestbook wall + host management (pin, close uploads).
 - **T5** ZIP export + release preparation.
 
 ## License
 
 Apache-2.0 for this project's own code (see `LICENSE`). Portions
 derived from [Fussel](https://github.com/cbenning/fussel) remain
-under the MIT License (see `LICENSE-MIT` and `NOTICE`); as of T1 no
-Fussel code is included yet — see `third-party/fussel/README.md`.
+under the MIT License (see `LICENSE-MIT` and `NOTICE`); the Fussel
+privacy package is vendored under `third-party/fussel/` — see
+`third-party/fussel/UPSTREAM.md` for the pinned commit and mapping.
