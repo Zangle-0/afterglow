@@ -8,7 +8,7 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY pyproject.toml README.md ./
-COPY party_album ./party_album
+COPY afterglow ./afterglow
 
 RUN pip install --no-cache-dir . \
     && mkdir -p /app/data \
@@ -23,4 +23,4 @@ VOLUME ["/app/data"]
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request,os; urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8000')+'/healthz', timeout=4)" || exit 1
 
-CMD ["sh", "-c", "uvicorn party_album.main:app --host 0.0.0.0 --port ${PORT}"]
+CMD ["sh", "-c", "uvicorn afterglow.main:app --host 0.0.0.0 --port ${PORT}"]
