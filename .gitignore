@@ -29,9 +29,10 @@ venv/
 .vscode/
 HANDOVER.md
 
-# Local working directories (internal docs & discussions, never published)
+# Local working directories (internal docs, discussions, UI reference)
 docs/
 discuss/
+demo/
 
 # Python packaging artifacts
 build/
