@@ -9,8 +9,8 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
-from party_album.config import Settings
-from party_album.main import create_app
+from afterglow.config import Settings
+from afterglow.main import create_app
 
 JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 200 + b"\xff\xd9"
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 200

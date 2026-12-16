@@ -64,7 +64,7 @@ def _sign(secret: str, message: str) -> str:
 
 
 def admin_cookie_value(admin_password: str) -> str:
-    return _sign(admin_password, "party-album-admin-v1")
+    return _sign(admin_password, "afterglow-admin-v1")
 
 
 def is_admin_cookie(admin_password: str, cookie_value: str | None) -> bool:
@@ -82,7 +82,7 @@ def event_cookie_name(event_id: str) -> str:
 def event_cookie_value(admin_password: str, event_id: str, passcode_hash: str) -> str:
     # Bind the cookie to the current passcode hash so changing the
     # passcode invalidates previously issued cookies.
-    return _sign(admin_password, f"party-album-event-v1:{event_id}:{passcode_hash}")
+    return _sign(admin_password, f"afterglow-event-v1:{event_id}:{passcode_hash}")
 
 
 def is_event_cookie(

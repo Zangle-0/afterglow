@@ -1,13 +1,11 @@
-# 追忆（party-album）
+# 追忆 Afterglow
 
 Self-hosted QR photo collection for gatherings: the host creates an
 event and shows a QR code, guests scan it and upload the photos from
 their own phones — no account, no app install. Photos land on your
 own server, organized per event and per guest.
 
-> **Naming.** The Chinese name 追忆 is final. `party-album` is the
-> temporary English working title and package name; the English name
-> will be unified before the first public release.
+> *Afterglow — everyone's photos, one shared memory.*
 
 ## Status: T1 skeleton
 

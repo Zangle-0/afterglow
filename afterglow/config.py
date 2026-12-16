@@ -16,7 +16,7 @@ class Settings:
     def __init__(self) -> None:
         self.admin_password: str = _env("ADMIN_PASSWORD")
         self.data_dir: Path = Path(_env("DATA_DIR", "data")).resolve()
-        self.db_path: Path = self.data_dir / "party-album.db"
+        self.db_path: Path = self.data_dir / "afterglow.db"
         self.public_base_url: str = _env("PUBLIC_BASE_URL").rstrip("/")
         self.lan_base_url: str = _env("LAN_BASE_URL").rstrip("/")
         self.port: int = int(_env("PORT", "8000") or "8000")

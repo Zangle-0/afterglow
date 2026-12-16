@@ -1,7 +1,7 @@
 services:
-  party-album:
+  afterglow:
     build: .
-    image: party-album:local
+    image: afterglow:local
     restart: unless-stopped
     ports:
       - "${PORT:-8000}:8000"

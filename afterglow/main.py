@@ -1,6 +1,6 @@
 # Copyright 2026 Zangle
 # SPDX-License-Identifier: Apache-2.0
-"""party-album T1: event creation + guest photo upload chain.
+"""afterglow T1: event creation + guest photo upload chain.
 
 Scope of this milestone: a host creates an event, guests scan a QR
 code and upload JPEG/PNG photos, files land on disk with a database
@@ -40,7 +40,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     db = Database(settings.db_path)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
-    app = FastAPI(title="追忆 (party-album)", docs_url=None, redoc_url=None)
+    app = FastAPI(title="追忆 (afterglow)", docs_url=None, redoc_url=None)
     app.state.settings = settings
     app.state.db = db
 
