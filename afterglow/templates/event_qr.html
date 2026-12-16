@@ -24,5 +24,38 @@
     {{ "Close uploads" if event.upload_open else "Reopen uploads" }}
   </button>
 </form>
+
+<div class="card">
+  <h2>Photos</h2>
+  {% if failed_count %}
+  <p><strong>{{ failed_count }} photo(s) could not be published safely</strong>
+     (status publish_failed). They are kept on disk but never served.</p>
+  {% endif %}
+  {% if uploads %}
+  <ul>
+    {% for u in uploads %}
+    <li>
+      {% if u.status == "active" %}
+      <img src="/media/{{ event.id }}/{{ u.media_token }}/thumb" alt="" width="96">
+      {% endif %}
+      {{ u.original_filename }} by {{ u.uploader_label }}
+      — status: {{ u.status }}
+      {% if u.status == "publish_failed" %}(publish_failed: not served){% endif %}
+      {% if u.status != "deleted" %}
+      <form method="post" action="/admin/events/{{ event.id }}/uploads/{{ u.id }}/delete" style="display:inline">
+        <button type="submit" class="secondary">Delete</button>
+      </form>
+      {% else %}
+      <form method="post" action="/admin/events/{{ event.id }}/uploads/{{ u.id }}/restore" style="display:inline">
+        <button type="submit" class="secondary">Restore</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">No photos yet.</p>
+  {% endif %}
+</div>
 <p><a href="/">← All events</a></p>
 {% endblock %}

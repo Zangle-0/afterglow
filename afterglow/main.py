@@ -47,6 +47,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.db = db
 
+    # Reconcile published files with the database on startup:
+    # orphans out, missing variants regenerated, legacy T1 uploads
+    # published (or marked publish_failed) for the first time.
+    pipeline.sweep_all(db, settings.data_dir)
+
     # -- helpers -----------------------------------------------------
 
     def is_admin(request: Request) -> bool:
@@ -179,12 +184,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if settings.public_base_url
             else ""
         )
+        uploads = db.list_uploads(event_id)
         return templates.TemplateResponse(
             request,
             "event_qr.html",
             {
                 "event": event,
                 "upload_count": db.count_uploads(event_id),
+                "uploads": uploads,
+                "failed_count": sum(
+                    1 for u in uploads if u["status"] == "publish_failed"
+                ),
                 "lan_url": lan_url,
                 "lan_qr": _qr_data_uri(lan_url),
                 "public_url": public_url,
@@ -205,6 +215,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if event is None:
             return HTMLResponse("Event not found.", status_code=404)
         db.set_upload_open(event_id, not bool(event["upload_open"]))
+        return RedirectResponse(
+            url=f"/admin/events/{event_id}", status_code=303
+        )
+
+    @app.post("/admin/events/{event_id}/uploads/{upload_id}/delete")
+    def delete_upload(request: Request, event_id: str, upload_id: int):
+        if not settings.admin_configured:
+            return templates.TemplateResponse(
+                request, "admin_unconfigured.html", {}, status_code=503
+            )
+        gate = admin_gate(request)
+        if gate is not None:
+            return gate
+        upload = db.get_upload(upload_id)
+        if upload is None or upload["event_id"] != event_id:
+            return HTMLResponse("Upload not found.", status_code=404)
+        pipeline.delete_upload(db, settings.data_dir, upload_id)
+        return RedirectResponse(
+            url=f"/admin/events/{event_id}", status_code=303
+        )
+
+    @app.post("/admin/events/{event_id}/uploads/{upload_id}/restore")
+    def restore_upload(request: Request, event_id: str, upload_id: int):
+        if not settings.admin_configured:
+            return templates.TemplateResponse(
+                request, "admin_unconfigured.html", {}, status_code=503
+            )
+        gate = admin_gate(request)
+        if gate is not None:
+            return gate
+        upload = db.get_upload(upload_id)
+        if upload is None or upload["event_id"] != event_id:
+            return HTMLResponse("Upload not found.", status_code=404)
+        pipeline.restore_upload(db, settings.data_dir, upload_id)
         return RedirectResponse(
             url=f"/admin/events/{event_id}", status_code=303
         )
