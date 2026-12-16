@@ -1,11 +1,14 @@
 # Copyright 2026 Zangle
 # SPDX-License-Identifier: Apache-2.0
-"""afterglow T1: event creation + guest photo upload chain.
+"""afterglow: event creation, guest photo upload and publishing.
 
-Scope of this milestone: a host creates an event, guests scan a QR
-code and upload JPEG/PNG photos, files land on disk with a database
-record. Gallery, live wall, guestbook, video and HEIC arrive in
-later milestones. Uploaded originals are never served over HTTP here.
+A host creates an event, guests scan a QR code and upload photos
+(JPEG/PNG/HEIC). Each accepted upload runs through the publish
+pipeline (afterglow.pipeline), which strips location data and
+produces the only renditions ever served, through the
+authenticated media route below. Uploaded originals are never
+served over HTTP. Gallery, live wall, guestbook and video arrive
+in later milestones.
 """
 
 from __future__ import annotations
@@ -19,9 +22,9 @@ from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import security
+from . import pipeline, security
 from .config import Settings, get_settings
-from .db import Database
+from .db import STATUS_ACTIVE, Database
 from .uploads import UploadRejected, sanitize_label, store_upload
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -275,7 +278,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         label = sanitize_label(nickname)
         dest_dir = settings.data_dir / "events" / event_id / "uploads" / label
         try:
-            stored_path, size, content_type = await store_upload(
+            stored_path, size, content_type, sha256 = await store_upload(
                 file, dest_dir, settings.max_upload_bytes
             )
         except UploadRejected as exc:
@@ -289,16 +292,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             stored_path=relative,
             size_bytes=size,
             content_type=content_type,
+            sha256=sha256,
         )
-        return JSONResponse(
-            {
-                "ok": True,
-                "upload_id": upload_id,
-                "uploader": label,
-                "size_bytes": size,
-                "content_type": content_type,
-            }
-        )
+        # Publish synchronously: a guest's success means the photo is
+        # on the wall. A file that cannot be cleaned safely is kept
+        # but marked publish_failed for the host to see.
+        result = pipeline.process_upload(db, settings.data_dir, upload_id)
+        published = result["status"] == STATUS_ACTIVE
+        body = {
+            "ok": True,
+            "upload_id": upload_id,
+            "uploader": label,
+            "size_bytes": size,
+            "content_type": content_type,
+            "published": published,
+        }
+        if not published:
+            body["warning"] = (
+                "Photo received but could not be published safely; "
+                "the host can see it on the event page."
+            )
+        return JSONResponse(body)
 
     return app
 

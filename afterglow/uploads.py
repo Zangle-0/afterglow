@@ -2,17 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """Upload validation and storage.
 
-T1 accepts JPEG and PNG only. The type is decided by magic bytes,
-never by the client-supplied filename or Content-Type. Files are
-streamed to a temporary name and only moved into place after every
+The type is decided by magic bytes, never by the client-supplied
+filename or Content-Type. Files are streamed to a temporary name
+(and hashed as they stream) and only moved into place after every
 check passes, so a rejected upload never leaves a file behind.
 
-Uploaded originals are stored under DATA_DIR and are NOT served over
-HTTP in T1: no route exposes them.
+Accepted types: JPEG, PNG and HEIC. HEIC is an ISO-BMFF container,
+so recognition requires the ftyp box plus a HEIF major brand;
+other ftyp files (MP4 video and friends) are rejected.
+
+Uploaded originals are stored under DATA_DIR and are never served
+over HTTP: the publish pipeline (afterglow.pipeline) produces the
+only servable renditions, after location data has been stripped.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 from datetime import datetime
@@ -21,10 +27,32 @@ from pathlib import Path
 JPEG_MAGIC = b"\xff\xd8\xff"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
+# HEIF major brands (ISO-BMFF ftyp, bytes 8..12). Still-image brands
+# heic/heix/heim/heis, HEVC-coded hevc/hevx/hevm/hevs, generic HEIF
+# mif1/mif2 and HEIF sequence msf1/msf2. Anything else with an ftyp
+# box (isom, mp42, avc1, ...) is not a HEIC photo and is rejected.
+HEIC_BRANDS = frozenset(
+    {
+        b"heic",
+        b"heix",
+        b"heim",
+        b"heis",
+        b"hevc",
+        b"hevx",
+        b"hevm",
+        b"hevs",
+        b"mif1",
+        b"mif2",
+        b"msf1",
+        b"msf2",
+    }
+)
+
 # kind -> (extension, content type)
 _KINDS = {
     "jpeg": ("jpg", "image/jpeg"),
     "png": ("png", "image/png"),
+    "heic": ("heic", "image/heic"),
 }
 
 _CHUNK = 1024 * 256
@@ -39,6 +67,8 @@ def detect_kind(header: bytes) -> str | None:
         return "jpeg"
     if header.startswith(PNG_MAGIC):
         return "png"
+    if len(header) >= 12 and header[4:8] == b"ftyp" and header[8:12] in HEIC_BRANDS:
+        return "heic"
     return None
 
 
@@ -59,10 +89,10 @@ async def store_upload(
     upload,
     dest_dir: Path,
     max_bytes: int,
-) -> tuple[Path, int, str]:
+) -> tuple[Path, int, str, str]:
     """Validate and store one uploaded file.
 
-    Returns (stored_path, size_bytes, content_type).
+    Returns (stored_path, size_bytes, content_type, sha256_hex).
     Raises UploadRejected without leaving a file behind on failure.
     """
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -70,6 +100,7 @@ async def store_upload(
 
     size = 0
     header = b""
+    digest = hashlib.sha256()
     try:
         with tmp_path.open("wb") as out:
             while True:
@@ -83,6 +114,7 @@ async def store_upload(
                     raise UploadRejected(
                         f"File is larger than the {max_bytes // (1024 * 1024)} MB limit."
                     )
+                digest.update(chunk)
                 out.write(chunk)
 
         if size == 0:
@@ -91,13 +123,13 @@ async def store_upload(
         kind = detect_kind(header)
         if kind is None:
             raise UploadRejected(
-                "Only JPEG and PNG photos are accepted in this version."
+                "Only JPEG, PNG and HEIC photos are accepted in this version."
             )
 
         extension, content_type = _KINDS[kind]
         final_path = dest_dir / _stored_filename(extension)
         tmp_path.replace(final_path)
-        return final_path, size, content_type
+        return final_path, size, content_type, digest.hexdigest()
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
