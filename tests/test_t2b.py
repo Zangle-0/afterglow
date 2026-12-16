@@ -792,6 +792,45 @@ def test_chunk_api_contract_errors_and_shapes(env):
     assert bad_index.json()["error"]["code"] == "invalid_request"
 
 
+def test_healthz_reports_missing_ffmpeg(env, monkeypatch):
+    client, _ = env
+    monkeypatch.setattr("afterglow.video.missing_media_tools", lambda: ["ffmpeg", "ffprobe"])
+    resp = client.get("/healthz")
+    assert resp.status_code == 503
+    assert resp.json() == {
+        "status": "error",
+        "error": "ffmpeg_unavailable",
+        "missing": ["ffmpeg", "ffprobe"],
+    }
+
+
+def test_expired_session_swept_on_startup(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    settings = Settings()
+    TestClient(create_app(settings))
+    db = Database(settings.db_path)
+    event = db.create_event("ev1", "Sweep", None)
+    session_id = sessions.new_session_id()
+    db.create_upload_session(
+        session_id=session_id,
+        event_id=event["id"],
+        guest_name="Alex",
+        filename="a.jpg",
+        total_size=10,
+        chunk_size=sessions.CHUNK_SIZE,
+        expires_at="2020-01-01T00:00:00Z",
+    )
+    sessions.write_chunk(data_dir, event["id"], session_id, 0, b"0123456789")
+    partial = data_dir / "events" / event["id"] / "partial" / session_id
+    assert partial.is_dir()
+
+    TestClient(create_app(settings))
+    assert not partial.exists()
+    assert Database(settings.db_path).get_upload_session(event["id"], session_id)["state"] == "aborted"
+
+
 # -- step 6: host-only original download -----------------------------
 
 
