@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}{{ event.name }} — upload photos{% endblock %}
+{% block body %}
+<h1>{{ event.name }}</h1>
+
+{% if not event.upload_open %}
+<p>Uploads for this event are closed. Thanks for coming!</p>
+{% else %}
+<p>Add your photos from today — no account needed. JPEG or PNG, up to {{ max_mb }} MB each.</p>
+
+<label for="nickname">Your name (shown as the uploader)</label>
+<input type="text" id="nickname" maxlength="40" placeholder="e.g. Alex">
+
+<div id="drop">
+  <p>Tap to choose photos, or drop them here.</p>
+  <input type="file" id="files" accept="image/jpeg,image/png" multiple>
+</div>
+
+<p id="status" role="status"></p>
+<progress id="bar" value="0" max="100" hidden></progress>
+<ul id="results"></ul>
+
+<script>
+const nicknameInput = document.getElementById('nickname');
+nicknameInput.value = localStorage.getItem('pa_nickname') || '';
+nicknameInput.addEventListener('change', () =>
+  localStorage.setItem('pa_nickname', nicknameInput.value.trim()));
+
+const statusEl = document.getElementById('status');
+const bar = document.getElementById('bar');
+const results = document.getElementById('results');
+const drop = document.getElementById('drop');
+const fileInput = document.getElementById('files');
+
+drop.addEventListener('click', (e) => { if (e.target !== fileInput) fileInput.click(); });
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', (e) => {
+  e.preventDefault(); drop.classList.remove('over');
+  uploadAll([...e.dataTransfer.files]);
+});
+fileInput.addEventListener('change', () => uploadAll([...fileInput.files]));
+
+async function uploadAll(files) {
+  if (!files.length) return;
+  localStorage.setItem('pa_nickname', nicknameInput.value.trim());
+  let done = 0;
+  bar.hidden = false; bar.value = 0;
+  for (const file of files) {
+    statusEl.textContent = `Uploading ${file.name} (${done + 1}/${files.length})…`;
+    const form = new FormData();
+    form.append('file', file);
+    form.append('nickname', nicknameInput.value.trim());
+    try {
+      const res = await fetch(location.pathname + '/upload', { method: 'POST', body: form });
+      const data = await res.json();
+      const li = document.createElement('li');
+      if (data.ok) {
+        li.innerHTML = '<span class="ok">Uploaded ✓</span> ';
+        li.append(document.createTextNode(file.name));
+      } else {
+        li.innerHTML = '<span class="error">Failed</span> ';
+        li.append(document.createTextNode(`${file.name}: ${data.error || res.status}`));
+      }
+      results.prepend(li);
+    } catch (err) {
+      const li = document.createElement('li');
+      li.innerHTML = '<span class="error">Failed</span> ';
+      li.append(document.createTextNode(`${file.name}: network error`));
+      results.prepend(li);
+    }
+    done += 1;
+    bar.value = Math.round(done / files.length * 100);
+  }
+  statusEl.innerHTML = '<span class="ok">All done — thanks for sharing!</span>';
+  fileInput.value = '';
+}
+</script>
+{% endif %}
+{% endblock %}

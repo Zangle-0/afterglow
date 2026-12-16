@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}{{ event.name }} — QR code{% endblock %}
+{% block body %}
+<h1>{{ event.name }}</h1>
+<p>{{ upload_count }} photo(s) collected so far.
+   Uploads are currently <strong>{{ "open" if event.upload_open else "closed" }}</strong>.</p>
+
+<div class="card qr">
+  <h2>Scan to upload (on-site / LAN)</h2>
+  <img src="{{ lan_qr }}" alt="QR code for the guest upload page">
+  <p class="muted">{{ lan_url }}</p>
+</div>
+
+{% if public_url %}
+<div class="card qr">
+  <h2>Public link</h2>
+  <img src="{{ public_qr }}" alt="QR code for the public guest upload page">
+  <p class="muted">{{ public_url }}</p>
+</div>
+{% endif %}
+
+<form method="post" action="/admin/events/{{ event.id }}/toggle-upload">
+  <button type="submit" class="secondary">
+    {{ "Close uploads" if event.upload_open else "Reopen uploads" }}
+  </button>
+</form>
+<p><a href="/">← All events</a></p>
+{% endblock %}

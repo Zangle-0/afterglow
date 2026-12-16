@@ -1,0 +1,317 @@
+# Copyright 2026 Zangle
+# SPDX-License-Identifier: Apache-2.0
+"""party-album T1: event creation + guest photo upload chain.
+
+Scope of this milestone: a host creates an event, guests scan a QR
+code and upload JPEG/PNG photos, files land on disk with a database
+record. Gallery, live wall, guestbook, video and HEIC arrive in
+later milestones. Uploaded originals are never served over HTTP here.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+from pathlib import Path
+
+import qrcode
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+
+from . import security
+from .config import Settings, get_settings
+from .db import Database
+from .uploads import UploadRejected, sanitize_label, store_upload
+
+TEMPLATES_DIR = Path(__file__).parent / "templates"
+ADMIN_COOKIE = "pa_admin"
+
+
+def _qr_data_uri(url: str) -> str:
+    img = qrcode.make(url)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    db = Database(settings.db_path)
+    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+    app = FastAPI(title="追忆 (party-album)", docs_url=None, redoc_url=None)
+    app.state.settings = settings
+    app.state.db = db
+
+    # -- helpers -----------------------------------------------------
+
+    def is_admin(request: Request) -> bool:
+        return security.is_admin_cookie(
+            settings.admin_password, request.cookies.get(ADMIN_COOKIE)
+        )
+
+    def admin_gate(request: Request) -> RedirectResponse | None:
+        if not settings.admin_configured:
+            return None  # handled by caller with a clear 503 page
+        if is_admin(request):
+            return None
+        return RedirectResponse(url="/admin/login", status_code=303)
+
+    def event_unlocked(request: Request, event: dict) -> bool:
+        if not event.get("passcode_hash"):
+            return True
+        if is_admin(request):
+            return True
+        return security.is_event_cookie(
+            settings.admin_password,
+            event["id"],
+            event["passcode_hash"],
+            request.cookies.get(security.event_cookie_name(event["id"])),
+        )
+
+    def guest_url(request: Request, event_id: str, base: str) -> str:
+        if base:
+            return f"{base}/e/{event_id}"
+        return str(request.base_url).rstrip("/") + f"/e/{event_id}"
+
+    # -- health ------------------------------------------------------
+
+    @app.get("/healthz")
+    def healthz() -> dict:
+        return {"status": "ok"}
+
+    # -- admin -------------------------------------------------------
+
+    @app.get("/", response_class=HTMLResponse)
+    def home(request: Request):
+        if not settings.admin_configured:
+            return templates.TemplateResponse(
+                request, "admin_unconfigured.html", {}, status_code=503
+            )
+        gate = admin_gate(request)
+        if gate is not None:
+            return gate
+        return templates.TemplateResponse(
+            request, "admin_home.html", {"events": db.list_events()}
+        )
+
+    @app.get("/admin/login", response_class=HTMLResponse)
+    def login_page(request: Request):
+        if not settings.admin_configured:
+            return templates.TemplateResponse(
+                request, "admin_unconfigured.html", {}, status_code=503
+            )
+        if is_admin(request):
+            return RedirectResponse(url="/", status_code=303)
+        return templates.TemplateResponse(request, "admin_login.html", {"error": ""})
+
+    @app.post("/admin/login")
+    def login(request: Request, password: str = Form(...)):
+        if not settings.admin_configured:
+            return templates.TemplateResponse(
+                request, "admin_unconfigured.html", {}, status_code=503
+            )
+        import hmac as _hmac
+
+        if not _hmac.compare_digest(password, settings.admin_password):
+            return templates.TemplateResponse(
+                request,
+                "admin_login.html",
+                {"error": "Incorrect password."},
+                status_code=401,
+            )
+        response = RedirectResponse(url="/", status_code=303)
+        response.set_cookie(
+            ADMIN_COOKIE,
+            security.admin_cookie_value(settings.admin_password),
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    @app.post("/admin/logout")
+    def logout():
+        response = RedirectResponse(url="/admin/login", status_code=303)
+        response.delete_cookie(ADMIN_COOKIE)
+        return response
+
+    @app.post("/admin/events")
+    def create_event(
+        request: Request,
+        name: str = Form(...),
+        passcode: str = Form(""),
+    ):
+        if not settings.admin_configured:
+            return templates.TemplateResponse(
+                request, "admin_unconfigured.html", {}, status_code=503
+            )
+        gate = admin_gate(request)
+        if gate is not None:
+            return gate
+        name = name.strip()
+        if not name:
+            return RedirectResponse(url="/", status_code=303)
+        passcode_hash = security.hash_passcode(passcode) if passcode else None
+        event = db.create_event(security.new_event_id(), name, passcode_hash)
+        return RedirectResponse(
+            url=f"/admin/events/{event['id']}", status_code=303
+        )
+
+    @app.get("/admin/events/{event_id}", response_class=HTMLResponse)
+    def event_admin_page(request: Request, event_id: str):
+        if not settings.admin_configured:
+            return templates.TemplateResponse(
+                request, "admin_unconfigured.html", {}, status_code=503
+            )
+        gate = admin_gate(request)
+        if gate is not None:
+            return gate
+        event = db.get_event(event_id)
+        if event is None:
+            return HTMLResponse("Event not found.", status_code=404)
+        lan_url = guest_url(request, event_id, settings.lan_base_url)
+        public_url = (
+            guest_url(request, event_id, settings.public_base_url)
+            if settings.public_base_url
+            else ""
+        )
+        return templates.TemplateResponse(
+            request,
+            "event_qr.html",
+            {
+                "event": event,
+                "upload_count": db.count_uploads(event_id),
+                "lan_url": lan_url,
+                "lan_qr": _qr_data_uri(lan_url),
+                "public_url": public_url,
+                "public_qr": _qr_data_uri(public_url) if public_url else "",
+            },
+        )
+
+    @app.post("/admin/events/{event_id}/toggle-upload")
+    def toggle_upload(request: Request, event_id: str):
+        if not settings.admin_configured:
+            return templates.TemplateResponse(
+                request, "admin_unconfigured.html", {}, status_code=503
+            )
+        gate = admin_gate(request)
+        if gate is not None:
+            return gate
+        event = db.get_event(event_id)
+        if event is None:
+            return HTMLResponse("Event not found.", status_code=404)
+        db.set_upload_open(event_id, not bool(event["upload_open"]))
+        return RedirectResponse(
+            url=f"/admin/events/{event_id}", status_code=303
+        )
+
+    # -- guest -------------------------------------------------------
+
+    @app.get("/e/{event_id}", response_class=HTMLResponse)
+    def guest_page(request: Request, event_id: str):
+        event = db.get_event(event_id)
+        if event is None:
+            return HTMLResponse("Event not found.", status_code=404)
+        if not event_unlocked(request, event):
+            return templates.TemplateResponse(
+                request,
+                "guest_unlock.html",
+                {"event": event, "error": ""},
+            )
+        return templates.TemplateResponse(
+            request,
+            "guest_upload.html",
+            {
+                "event": event,
+                "max_mb": settings.max_upload_bytes // (1024 * 1024),
+            },
+        )
+
+    @app.post("/e/{event_id}/unlock")
+    def guest_unlock(request: Request, event_id: str, passcode: str = Form(...)):
+        event = db.get_event(event_id)
+        if event is None:
+            return HTMLResponse("Event not found.", status_code=404)
+        if not security.verify_passcode(passcode, event.get("passcode_hash")):
+            return templates.TemplateResponse(
+                request,
+                "guest_unlock.html",
+                {"event": event, "error": "Incorrect passcode."},
+                status_code=401,
+            )
+        response = RedirectResponse(url=f"/e/{event_id}", status_code=303)
+        response.set_cookie(
+            security.event_cookie_name(event_id),
+            security.event_cookie_value(
+                settings.admin_password, event_id, event["passcode_hash"]
+            ),
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    @app.post("/e/{event_id}/upload")
+    async def guest_upload(
+        request: Request,
+        event_id: str,
+        file: UploadFile = File(...),
+        nickname: str = Form(""),
+    ):
+        event = db.get_event(event_id)
+        if event is None:
+            return JSONResponse({"ok": False, "error": "Event not found."}, status_code=404)
+        if not event_unlocked(request, event):
+            return JSONResponse(
+                {"ok": False, "error": "This event requires a passcode."},
+                status_code=401,
+            )
+        if not event["upload_open"]:
+            return JSONResponse(
+                {"ok": False, "error": "Uploads are closed for this event."},
+                status_code=403,
+            )
+
+        label = sanitize_label(nickname)
+        dest_dir = settings.data_dir / "events" / event_id / "uploads" / label
+        try:
+            stored_path, size, content_type = await store_upload(
+                file, dest_dir, settings.max_upload_bytes
+            )
+        except UploadRejected as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+        relative = stored_path.relative_to(settings.data_dir).as_posix()
+        upload_id = db.add_upload(
+            event_id=event_id,
+            uploader_label=label,
+            original_filename=file.filename or "",
+            stored_path=relative,
+            size_bytes=size,
+            content_type=content_type,
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "upload_id": upload_id,
+                "uploader": label,
+                "size_bytes": size,
+                "content_type": content_type,
+            }
+        )
+
+    return app
+
+
+app = create_app()
+
+
+def run() -> None:
+    import uvicorn
+
+    settings = get_settings()
+    uvicorn.run(app, host="0.0.0.0", port=settings.port)
+
+
+if __name__ == "__main__":
+    run()
