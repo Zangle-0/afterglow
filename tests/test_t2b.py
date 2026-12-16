@@ -1442,6 +1442,64 @@ def test_admin_retry_api_and_page_guard(env):
     assert page_retry.status_code == 303
     assert len(db.list_tasks(upload_id)) == tasks_before
 
+    # A host-deleted failed upload is not retryable (status deleted wins).
+    broken2 = b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9"
+    failed2 = client.post(
+        f"/e/{event_id}/upload",
+        files={"file": ("broken2.jpg", broken2, "image/jpeg")},
+        data={"nickname": "Alex"},
+    )
+    failed2_id = failed2.json()["upload_id"]
+    client.post(
+        f"/admin/events/{event_id}/uploads/{failed2_id}/delete",
+        follow_redirects=False,
+    )
+    deleted_retry = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{failed2_id}/retry"
+    )
+    assert deleted_retry.status_code == 409
+    assert deleted_retry.json()["error"]["code"] == "invalid_state"
+    page_deleted = client.post(
+        f"/admin/events/{event_id}/uploads/{failed2_id}/retry",
+        follow_redirects=False,
+    )
+    assert page_deleted.status_code == 303
+    assert len(db.list_tasks(failed2_id)) == 1
+
+
+def test_retry_attempts_keep_status_processing_until_exhausted(tmp_path):
+    data_dir = tmp_path / "data"
+    db = Database(data_dir / "afterglow.db")
+    event = db.create_event("ev1", "Retry", None)
+    upload_id = db.add_upload(
+        event_id=event["id"],
+        uploader_label="Alex",
+        original_filename="a.jpg",
+        stored_path="events/ev1/uploads/Alex/a.jpg",
+        size_bytes=10,
+        content_type="image/jpeg",
+        sha256="abc",
+        status="processing",
+    )
+    task_id = db.create_task(upload_id, "photo_pipeline")
+    for attempt in (1, 2):
+        claimed = db.claim_next_task()
+        assert claimed["id"] == task_id
+        assert claimed["attempts"] == attempt
+        retried = db.record_task_failure(task_id, upload_id, "transient")
+        assert retried is True
+        row = db.get_upload(upload_id)
+        assert row["task_state"] == "queued"
+        assert row["status"] == "processing"
+    claimed = db.claim_next_task()
+    assert claimed["attempts"] == 3
+    retried = db.record_task_failure(task_id, upload_id, "final")
+    assert retried is False
+    row = db.get_upload(upload_id)
+    assert row["task_state"] == "failed"
+    assert row["status"] == "publish_failed"
+    assert db.get_task(task_id)["state"] == "failed"
+
 
 def test_upload_fields_duration_and_video_taken_at(env, tmp_path):
     client, settings = env

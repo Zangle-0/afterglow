@@ -194,7 +194,7 @@ def register_api_routes(
         upload = db.get_upload(parsed_upload_id)
         if upload is None or upload["event_id"] != event_id:
             return api_error(404, "not_found", "Not found.")
-        if not (
+        if upload["status"] == STATUS_DELETED or not (
             upload.get("task_state", UPLOAD_TASK_DONE) == UPLOAD_TASK_FAILED
             or upload["status"] == STATUS_PUBLISH_FAILED
         ):

@@ -3,12 +3,13 @@
 """afterglow: event creation, guest photo upload and publishing.
 
 A host creates an event, guests scan a QR code and upload photos
-(JPEG/PNG/HEIC). Each accepted upload runs through the publish
-pipeline (afterglow.pipeline), which strips location data and
-produces the only renditions ever served, through the
-authenticated media route below. Uploaded originals are never
-served over HTTP. Gallery, live wall, guestbook and video arrive
-in later milestones.
+(JPEG/PNG/HEIC) or videos (MP4/MOV via resumable chunks). Accepted
+uploads run through the single-worker task queue and publish
+pipeline (afterglow.pipeline), which strips location metadata and
+produces the only renditions served through the authenticated media
+route below. Originals are served only to the host through the
+original route. Gallery, live wall and guestbook arrive in later
+milestones.
 """
 
 from __future__ import annotations
@@ -324,7 +325,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         upload = db.get_upload(upload_id)
         if upload is None or upload["event_id"] != event_id:
             return HTMLResponse("Upload not found.", status_code=404)
-        if not (
+        if upload["status"] == STATUS_DELETED or not (
             upload.get("task_state") == UPLOAD_TASK_FAILED
             or upload["status"] == "publish_failed"
         ):

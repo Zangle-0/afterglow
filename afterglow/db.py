@@ -493,8 +493,8 @@ class Database:
                     (TASK_QUEUED, error, now, task_id),
                 )
                 conn.execute(
-                    "UPDATE uploads SET task_state = ? WHERE id = ?",
-                    (UPLOAD_TASK_QUEUED, upload_id),
+                    "UPDATE uploads SET task_state = ?, status = ? WHERE id = ?",
+                    (UPLOAD_TASK_QUEUED, STATUS_PROCESSING, upload_id),
                 )
                 return True
             conn.execute(
