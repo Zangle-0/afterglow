@@ -317,8 +317,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         Every mismatch (unknown event, locked passcode event, wrong
         token, unknown kind, deleted or failed upload, missing
         file) answers 404 so the route leaks nothing about what
-        exists. Originals have no route at all.
+        exists. ``original`` is host-only (guest cookies always get
+        404) and serves the untouched file with its original metadata.
         """
+        if kind == "original":
+            if not is_admin(request):
+                return JSONResponse({"detail": "Not found."}, status_code=404)
+            event = db.get_event(event_id)
+            if event is None:
+                return JSONResponse({"detail": "Not found."}, status_code=404)
+            upload = db.get_upload_by_token(event_id, media_token)
+            if upload is None or upload["status"] != STATUS_ACTIVE:
+                return JSONResponse({"detail": "Not found."}, status_code=404)
+            path = settings.data_dir / upload["stored_path"]
+            if not path.is_file():
+                return JSONResponse({"detail": "Not found."}, status_code=404)
+            return FileResponse(
+                path,
+                media_type=upload["content_type"] or "application/octet-stream",
+                headers={
+                    "Cache-Control": "private",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
         if kind not in pipeline.VARIANT_KINDS:
             return JSONResponse({"detail": "Not found."}, status_code=404)
         event = db.get_event(event_id)

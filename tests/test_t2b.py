@@ -302,7 +302,9 @@ def test_video_mp4_metadata_stripped_and_variants(env, tmp_path):
         media_url(event_id, row["media_token"], "preview"),
         headers={"Range": "bytes=0-99"},
     )
-    assert range_resp.status_code in (200, 206)
+    assert range_resp.status_code == 206
+    assert len(range_resp.content) == 100
+    assert range_resp.headers["content-range"].startswith("bytes 0-99/")
     for kind in ("poster", "poster_thumb"):
         assert client.get(media_url(event_id, row["media_token"], kind)).status_code == 200
 
@@ -788,6 +790,88 @@ def test_chunk_api_contract_errors_and_shapes(env):
     bad_index = put_chunk(client, event_id, s3, 5, b"0123456789")
     assert bad_index.status_code == 400
     assert bad_index.json()["error"]["code"] == "invalid_request"
+
+
+# -- step 6: host-only original download -----------------------------
+
+
+def test_original_download_host_only(env):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    payload = jpeg_bytes()
+    resp = client.post(
+        f"/e/{event_id}/upload",
+        files={"file": ("a.jpg", payload, "image/jpeg")},
+        data={"nickname": "Alex"},
+    )
+    assert resp.status_code == 200
+    db = Database(settings.db_path)
+    row = db.get_upload(resp.json()["upload_id"])
+    url = media_url(event_id, row["media_token"], "original")
+
+    # Host gets the untouched original bytes + private cache header.
+    host = client.get(url)
+    assert host.status_code == 200
+    assert host.content == payload
+    assert host.headers["content-type"].startswith("image/jpeg")
+    assert host.headers["cache-control"] == "private"
+
+    # Guest on an open (no passcode) event still cannot download original.
+    guest = TestClient(create_app(settings))
+    assert guest.get(url).status_code == 404
+    # Unknown token / missing event are 404 too.
+    assert client.get(media_url(event_id, "wrong-token", "original")).status_code == 404
+    assert client.get(media_url("no-such-event", row["media_token"], "original")).status_code == 404
+
+    # Passcode event: guest locked -> 404, unlocked -> 404, host -> 200.
+    locked_event = create_event(client, name="Locked", passcode="open-sesame")
+    resp2 = client.post(
+        f"/e/{locked_event}/upload",
+        files={"file": ("b.jpg", payload, "image/jpeg")},
+        data={"nickname": "Alex"},
+    )
+    row2 = db.get_upload(resp2.json()["upload_id"])
+    locked_url = media_url(locked_event, row2["media_token"], "original")
+    guest2 = TestClient(create_app(settings))
+    assert guest2.get(locked_url).status_code == 404
+    guest2.post(f"/e/{locked_event}/unlock", data={"passcode": "open-sesame"})
+    assert guest2.get(locked_url).status_code == 404
+    assert client.get(locked_url).status_code == 200
+
+    # Deleted uploads: original 404 for host; restored upload works again.
+    client.post(
+        f"/admin/events/{event_id}/uploads/{row['id']}/delete",
+        follow_redirects=False,
+    )
+    assert client.get(url).status_code == 404
+    assert guest.get(url).status_code == 404
+    client.post(
+        f"/admin/events/{event_id}/uploads/{row['id']}/restore",
+        follow_redirects=False,
+    )
+    assert client.get(url).status_code == 200
+
+
+def test_original_download_video_bytes_untouched(env, tmp_path):
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    src = make_mp4(tmp_path / "clip.mp4", location=True)
+    original = src.read_bytes()
+    resp = upload_raw(client, event_id, src)
+    assert resp.status_code == 200
+    db = Database(settings.db_path)
+    row = db.get_upload(resp.json()["upload_id"])
+    url = media_url(event_id, row["media_token"], "original")
+    host = client.get(url)
+    assert host.status_code == 200
+    assert host.content == original
+    guest = TestClient(create_app(settings))
+    assert guest.get(url).status_code == 404
+
+
+# -- step 7 handled by video pipeline tests --------------------------
 
 
 def test_chunk_upload_video_completes_to_variants(env, tmp_path):

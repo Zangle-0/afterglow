@@ -250,11 +250,13 @@ def test_upload_heic_publishes_only_transcoded_jpeg(env):
     published = (settings.data_dir / publish["path"]).read_bytes()
     assert published.startswith(b"\xff\xd8\xff")  # JPEG, not HEIC
 
-    # The HEIC original has no route; guessed paths 404.
+    # The HEIC original has no public/static route; guessed paths 404.
     stored = settings.data_dir / row["stored_path"]
     rel = stored.relative_to(settings.data_dir).as_posix()
-    for guess in (f"/data/{rel}", f"/{rel}", f"/media/{event_id}/{row['media_token']}/original"):
+    for guess in (f"/data/{rel}", f"/{rel}"):
         assert client.get(guess).status_code == 404
+    # T2b opens the host-only original download endpoint.
+    assert client.get(f"/media/{event_id}/{row['media_token']}/original").status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -345,11 +347,13 @@ def test_media_auth_passcode_event(env):
     assert guest.get(media_url(event_id, token, "thumb")).status_code == 404
     # Wrong token and wrong kind are also 404.
     assert guest.get(media_url(event_id, "wrong-token", "thumb")).status_code == 404
-    assert client.get(media_url(event_id, token, "original")).status_code == 404
+    assert client.get(media_url(event_id, token, "original")).status_code == 200
     assert client.get(media_url("no-such-event", token, "thumb")).status_code == 404
 
     guest.post(f"/e/{event_id}/unlock", data={"passcode": "open-sesame"})
     assert guest.get(media_url(event_id, token, "thumb")).status_code == 200
+    # Guest unlock cookie can never download the original.
+    assert guest.get(media_url(event_id, token, "original")).status_code == 404
     # Host session works without the event cookie.
     assert client.get(media_url(event_id, token, "publish")).status_code == 200
 
