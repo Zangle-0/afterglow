@@ -32,3 +32,7 @@ HANDOVER.md
 # Local working directories (internal docs & discussions, never published)
 docs/
 discuss/
+
+# Python packaging artifacts
+build/
+*.egg-info/
