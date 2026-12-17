@@ -8,8 +8,8 @@ import json
 import os
 import shutil
 import subprocess
-import time
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -130,6 +130,16 @@ def _jpeg_bytes():
     return buffer.getvalue()
 
 
+def _stop_worker(app):
+    """Stop the task worker and join its thread before deleting data."""
+    worker = app.state.worker
+    worker.stop()
+    thread = getattr(worker, "_thread", None)
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "task worker did not stop cleanly"
+
+
 def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch):
     bash = _find_bash()
     if not bash:
@@ -142,81 +152,86 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("MAX_UPLOAD_MB", "25")
     monkeypatch.setenv("MAX_VIDEO_MB", "500")
-    settings = Settings()
-    app = create_app(settings)
-    client = TestClient(app)
-    assert client.get("/healthz").status_code == 200
-    api_login(client)
-    event = client.post(
-        "/api/v1/admin/events", json={"name": "Backup Event"}
-    ).json()
-    event_id = event["id"]
-    payload = _jpeg_bytes()
-    upload = upload_bytes(
-        client, event_id, payload, filename="backup.jpg", nickname="Alex"
-    )
-    assert upload.status_code == 200 and upload.json()["status"] == "active"
-    upload_id = upload.json()["id"]
-    message = client.post(
-        f"/api/v1/events/{event_id}/messages",
-        json={"nickname": "Alex", "body": "backup message"},
-    )
-    assert message.status_code == 201
 
+    # Database methods use `with self._connect() as conn:`. SQLite's own
+    # context manager commits/rolls back but does not close, which on Windows
+    # keeps afterglow.db locked until GC. Close each connection explicitly in
+    # the creating thread so the restore rehearsal can replace the data dir.
+    original_connect = Database._connect
+
+    @contextmanager
+    def closing_connect(self):
+        conn = original_connect(self)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    monkeypatch.setattr(Database, "_connect", closing_connect)
+
+    settings = Settings()
     data_dir = tmp_path / "data"
     backup_dir = tmp_path / "backups"
     script = ROOT / "scripts" / "backup.sh"
-    result = subprocess.run(
-        [bash, str(script), str(data_dir), str(backup_dir)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    assert result.returncode == 0, result.stderr
-    archives = sorted(backup_dir.glob("afterglow-backup-*.tar.gz"))
-    assert len(archives) == 1
-    archive = archives[0]
-    checksum = backup_dir / f"{archive.name}.sha256"
-    assert checksum.is_file()
-    # Source data is untouched by the read-only backup.
-    assert (data_dir / "afterglow.db").is_file()
-    db = Database(data_dir / "afterglow.db")
-    assert db.get_upload(upload_id)["status"] == "active"
-    original_rel = db.get_upload(upload_id)["stored_path"]
-    variant_rel = db.get_variant(upload_id, "thumb")["path"]
-    assert (data_dir / original_rel).read_bytes() == payload
+    app = create_app(settings)
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+        api_login(client)
+        event = client.post(
+            "/api/v1/admin/events", json={"name": "Backup Event"}
+        ).json()
+        event_id = event["id"]
+        payload = _jpeg_bytes()
+        upload = upload_bytes(
+            client, event_id, payload, filename="backup.jpg", nickname="Alex"
+        )
+        assert upload.status_code == 200 and upload.json()["status"] == "active"
+        upload_id = upload.json()["id"]
+        message = client.post(
+            f"/api/v1/events/{event_id}/messages",
+            json={"nickname": "Alex", "body": "backup message"},
+        )
+        assert message.status_code == 201
 
-    # Second run in the same second must not overwrite the first archive.
-    result2 = subprocess.run(
-        [bash, str(script), str(data_dir), str(backup_dir)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    assert result2.returncode == 0, result2.stderr
-    assert len(list(backup_dir.glob("afterglow-backup-*.tar.gz"))) == 2
+        result = subprocess.run(
+            [bash, str(script), str(data_dir), str(backup_dir)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
+        archives = sorted(backup_dir.glob("afterglow-backup-*.tar.gz"))
+        assert len(archives) == 1
+        archive = archives[0]
+        checksum = backup_dir / f"{archive.name}.sha256"
+        assert checksum.is_file()
+        # Source data is untouched by the read-only backup.
+        assert (data_dir / "afterglow.db").is_file()
+        db = Database(data_dir / "afterglow.db")
+        assert db.get_upload(upload_id)["status"] == "active"
+        original_rel = db.get_upload(upload_id)["stored_path"]
+        variant_rel = db.get_variant(upload_id, "thumb")["path"]
+        assert (data_dir / original_rel).read_bytes() == payload
 
-    # Stop the test app/worker (Windows keeps SQLite handles briefly), then
-    # delete data, verify checksum and restore from the newest archive
-    # following the README commands.
-    del db
-    import gc
+        # Second run in the same second must not overwrite the first archive.
+        result2 = subprocess.run(
+            [bash, str(script), str(data_dir), str(backup_dir)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        assert result2.returncode == 0, result2.stderr
+        assert len(list(backup_dir.glob("afterglow-backup-*.tar.gz"))) == 2
 
-    gc.collect()
-    app.state.worker.stop()
-    client.close()
-    for attempt in range(30):
-        try:
-            shutil.rmtree(data_dir)
-            break
-        except PermissionError:
-            if attempt == 29:
-                raise
-            time.sleep(0.1)
+    # TestClient context exit ran shutdown (worker.stop); join the worker so
+    # no request/worker is touching SQLite before replacing data_dir.
+    _stop_worker(app)
+    shutil.rmtree(data_dir)
     data_dir.mkdir()
     newest = sorted(backup_dir.glob("afterglow-backup-*.tar.gz"))[-1]
     checksum = backup_dir / f"{newest.name}.sha256"
@@ -278,14 +293,13 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
     assert restored.count_messages(event_id) == 1
     # New app boot on restored data answers healthz and serves the gallery.
     restored_app = create_app(settings)
-    restored_client = TestClient(restored_app)
-    assert restored_client.get("/healthz").json()["status"] == "ok"
-    gallery = restored_client.get(f"/api/v1/events/{event_id}/gallery").json()
-    assert [row["id"] for row in gallery["uploads"]] == [upload_id]
-    msgs = restored_client.get(f"/api/v1/events/{event_id}/messages").json()
-    assert [row["body"] for row in msgs["messages"]] == ["backup message"]
-    restored_app.state.worker.stop()
-    restored_client.close()
+    with TestClient(restored_app) as restored_client:
+        assert restored_client.get("/healthz").json()["status"] == "ok"
+        gallery = restored_client.get(f"/api/v1/events/{event_id}/gallery").json()
+        assert [row["id"] for row in gallery["uploads"]] == [upload_id]
+        msgs = restored_client.get(f"/api/v1/events/{event_id}/messages").json()
+        assert [row["body"] for row in msgs["messages"]] == ["backup message"]
+    _stop_worker(restored_app)
 
 
 def test_dockerignore_covers_internal_and_cache_paths():
