@@ -1303,6 +1303,121 @@ def test_rate_limits_for_login_and_unlock(env):
     ).status_code == 204
 
 
+def test_rate_limit_uses_x_forwarded_for_first_hop(env):
+    client, settings = env
+    shared_app = create_app(settings)
+    admin = TestClient(shared_app, client=("198.51.100.10", 5555))
+    login = admin.post(
+        "/api/v1/admin/login", json={"password": "test-admin-password"}
+    )
+    assert login.status_code == 204
+    event = create_event_api(admin, "Forwarded", "secret-code")
+    event_id = event["id"]
+
+    # Same peer address, no X-Forwarded-For: original per-peer bucket still
+    # exhausts at 10 unlock attempts and the 11th is 429.
+    guest = TestClient(shared_app, client=("198.51.100.11", 5555))
+    attempts = [
+        guest.post(
+            f"/api/v1/events/{event_id}/unlock",
+            json={"passcode": "wrong"},
+        )
+        for _ in range(11)
+    ]
+    assert [r.status_code for r in attempts[:10]] == [401] * 10
+    assert attempts[10].status_code == 429
+    assert attempts[10].json()["error"]["code"] == "rate_limited"
+
+    # Same peer address but a new XFF first hop gets its own bucket:
+    # wrong passcode returns 401, not 429 from the exhausted peer bucket.
+    xff_headers = {
+        "X-Forwarded-For": "203.0.113.20, 10.0.0.1, 10.0.0.2"
+    }
+    fresh = guest.post(
+        f"/api/v1/events/{event_id}/unlock",
+        json={"passcode": "wrong"},
+        headers=xff_headers,
+    )
+    assert fresh.status_code == 401
+    assert fresh.json()["error"]["code"] == "invalid_passcode"
+
+    # Another XFF first hop is independent as well.
+    other_hop = guest.post(
+        f"/api/v1/events/{event_id}/unlock",
+        json={"passcode": "wrong"},
+        headers={"X-Forwarded-For": "203.0.113.21"},
+    )
+    assert other_hop.status_code == 401
+    assert other_hop.json()["error"]["code"] == "invalid_passcode"
+
+    # Whitespace is trimmed and only the first hop is used: the same first
+    # hop with/without proxy chain shares one bucket and hits 429.
+    first_hop = "203.0.113.22"
+    for _ in range(9):
+        resp = guest.post(
+            f"/api/v1/events/{event_id}/unlock",
+            json={"passcode": "wrong"},
+            headers={"X-Forwarded-For": f"  {first_hop} , 10.0.0.3"},
+        )
+        assert resp.status_code == 401
+    tenth = guest.post(
+        f"/api/v1/events/{event_id}/unlock",
+        json={"passcode": "wrong"},
+        headers={"X-Forwarded-For": first_hop},
+    )
+    assert tenth.status_code == 401
+    eleventh = guest.post(
+        f"/api/v1/events/{event_id}/unlock",
+        json={"passcode": "secret-code"},
+        headers={"X-Forwarded-For": f"{first_hop}, 10.0.0.4"},
+    )
+    assert eleventh.status_code == 429
+    assert eleventh.json()["error"]["code"] == "rate_limited"
+
+    # Invalid XFF first hop falls back to the peer address (already
+    # exhausted above), so it is rate-limited rather than creating a bucket.
+    invalid = guest.post(
+        f"/api/v1/events/{event_id}/unlock",
+        json={"passcode": "wrong"},
+        headers={"X-Forwarded-For": "not-an-ip, 203.0.113.99"},
+    )
+    assert invalid.status_code == 429
+
+    # Empty / whitespace-only XFF also falls back to the peer bucket.
+    empty = guest.post(
+        f"/api/v1/events/{event_id}/unlock",
+        json={"passcode": "wrong"},
+        headers={"X-Forwarded-For": "   "},
+    )
+    assert empty.status_code == 429
+
+    # Invalid XFF on a fresh peer falls back to that peer and behaves like
+    # no header: its own bucket returns 401 until exhausted.
+    fresh_peer = TestClient(shared_app, client=("198.51.100.12", 5555))
+    fallback = fresh_peer.post(
+        f"/api/v1/events/{event_id}/unlock",
+        json={"passcode": "wrong"},
+        headers={"X-Forwarded-For": "bad-value"},
+    )
+    assert fallback.status_code == 401
+    assert fallback.json()["error"]["code"] == "invalid_passcode"
+
+    # Admin login also uses the XFF first hop: the same peer with a fresh
+    # XFF bucket gets 401 instead of the exhausted login bucket's 429.
+    for _ in range(6):
+        admin.post("/api/v1/admin/login", json={"password": "wrong"})
+    assert admin.post(
+        "/api/v1/admin/login", json={"password": "wrong"}
+    ).status_code == 429
+    forwarded_login = admin.post(
+        "/api/v1/admin/login",
+        json={"password": "wrong"},
+        headers={"X-Forwarded-For": "203.0.113.30, 10.0.0.1"},
+    )
+    assert forwarded_login.status_code == 401
+    assert forwarded_login.json()["error"]["code"] == "invalid_password"
+
+
 def test_chunk_body_limit_blocks_before_reading_stream():
     called = False
 

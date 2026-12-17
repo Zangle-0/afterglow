@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import os
 import threading
@@ -213,7 +214,16 @@ def register_api_routes(
     app.state.rate_limiter = limiter
 
     def client_ip(request: Request) -> str:
-        return request.client.host if request.client else "unknown"
+        peer = request.client.host if request.client else "unknown"
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            first = forwarded.split(",", 1)[0].strip()
+            if first:
+                try:
+                    return str(ipaddress.ip_address(first))
+                except ValueError:
+                    pass
+        return peer
 
     def rate_limit_error():
         return api_error(
