@@ -197,7 +197,8 @@ def test_upload_jpeg_publishes_variants(env):
     assert row["pipeline_version"] == pipeline.PIPELINE_VERSION
 
     variants = {v["kind"]: v for v in db.list_variants(row["id"])}
-    assert set(variants) == {"publish", "medium", "thumb"}
+    assert set(variants) == {"publish", "large", "medium", "thumb"}
+    assert variants["large"]["width"] == 1600
     assert variants["medium"]["width"] == 1280
     assert variants["thumb"]["width"] == 480
     for variant in variants.values():
@@ -208,7 +209,7 @@ def test_upload_jpeg_publishes_variants(env):
     resp = client.get(media_url(event_id, row["media_token"], "thumb"))
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("image/jpeg")
-    assert resp.headers["cache-control"] == "private"
+    assert resp.headers["cache-control"] == "private, max-age=3600, must-revalidate"
 
 
 def test_upload_png_publishes_png_variant(env):
@@ -383,14 +384,14 @@ def test_delete_removes_variants_and_restore_regenerates(env):
     row = db.get_upload(body["upload_id"])
     token = row["media_token"]
     published_dir = settings.data_dir / "events" / event_id / "published" / str(row["id"])
-    assert len(list(published_dir.iterdir())) == 3
+    assert len(list(published_dir.iterdir())) == 4
 
     resp = client.post(
         f"/api/v1/admin/events/{event_id}/uploads/{row['id']}/delete"
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "deleted"
-    for kind in ("publish", "medium", "thumb"):
+    for kind in ("publish", "large", "medium", "thumb"):
         assert client.get(media_url(event_id, token, kind)).status_code == 404
     assert not published_dir.exists() or list(published_dir.iterdir()) == []
     # Original kept for restore.

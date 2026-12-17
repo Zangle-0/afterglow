@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_release_version_metadata_is_consistent():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     version = pyproject["project"]["version"]
-    assert version == "0.9.0"
+    assert version == "0.10.0"
     description = pyproject["project"]["description"]
     assert "working title" not in description.lower()
 
@@ -148,8 +148,10 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
         if not shutil.which(tool):
             pytest.skip(f"{tool} is not available on this host")
 
+    monkeypatch.delenv("DATA_DIR", raising=False)
     monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")
-    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("MAX_UPLOAD_MB", "25")
     monkeypatch.setenv("MAX_VIDEO_MB", "500")
 
@@ -171,6 +173,7 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
     monkeypatch.setattr(Database, "_connect", closing_connect)
 
     settings = Settings()
+    config_dir = tmp_path / "config"
     data_dir = tmp_path / "data"
     backup_dir = tmp_path / "backups"
     script = ROOT / "scripts" / "backup.sh"
@@ -195,7 +198,7 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
         assert message.status_code == 201
 
         result = subprocess.run(
-            [bash, str(script), str(data_dir), str(backup_dir)],
+            [bash, str(script), str(config_dir), str(data_dir), str(backup_dir)],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -208,9 +211,10 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
         archive = archives[0]
         checksum = backup_dir / f"{archive.name}.sha256"
         assert checksum.is_file()
-        # Source data is untouched by the read-only backup.
-        assert (data_dir / "afterglow.db").is_file()
-        db = Database(data_dir / "afterglow.db")
+        # Source data is untouched by the read-only backup; DB lives in config
+        # while originals/variants remain in upload data.
+        assert (config_dir / "afterglow.db").is_file()
+        db = Database(config_dir / "afterglow.db", data_dir)
         assert db.get_upload(upload_id)["status"] == "active"
         original_rel = db.get_upload(upload_id)["stored_path"]
         variant_rel = db.get_variant(upload_id, "thumb")["path"]
@@ -218,7 +222,7 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
 
         # Second run in the same second must not overwrite the first archive.
         result2 = subprocess.run(
-            [bash, str(script), str(data_dir), str(backup_dir)],
+            [bash, str(script), str(config_dir), str(data_dir), str(backup_dir)],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -229,9 +233,11 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
         assert len(list(backup_dir.glob("afterglow-backup-*.tar.gz"))) == 2
 
     # TestClient context exit ran shutdown (worker.stop); join the worker so
-    # no request/worker is touching SQLite before replacing data_dir.
+    # no request/worker is touching SQLite before replacing the layout.
     _stop_worker(app)
+    shutil.rmtree(config_dir)
     shutil.rmtree(data_dir)
+    config_dir.mkdir()
     data_dir.mkdir()
     newest = sorted(backup_dir.glob("afterglow-backup-*.tar.gz"))[-1]
     checksum = backup_dir / f"{newest.name}.sha256"
@@ -267,6 +273,8 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
             timeout=60,
         )
     assert verify.returncode == 0, verify.stderr
+    shutil.rmtree(config_dir)
+    shutil.rmtree(data_dir)
     extract = subprocess.run(
         [
             bash,
@@ -274,7 +282,7 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
             'tar -xzf "$1" -C "$2"',
             "_",
             _bash_path(bash, newest),
-            _bash_path(bash, data_dir),
+            _bash_path(bash, tmp_path),
         ],
         capture_output=True,
         text=True,
@@ -283,8 +291,10 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
         timeout=60,
     )
     assert extract.returncode == 0, extract.stderr
+    assert (tmp_path / "layout.txt").is_file()
+    assert "layout=split-dir" in (tmp_path / "layout.txt").read_text(encoding="utf-8")
 
-    restored = Database(data_dir / "afterglow.db")
+    restored = Database(config_dir / "afterglow.db", data_dir)
     assert restored.get_event(event_id)["name"] == "Backup Event"
     assert restored.get_upload(upload_id)["status"] == "active"
     assert restored.get_upload(upload_id)["stored_path"] == original_rel

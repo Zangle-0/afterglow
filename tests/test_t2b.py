@@ -403,7 +403,7 @@ def test_video_mp4_metadata_stripped_and_variants(env, tmp_path):
     preview_resp = client.get(media_url(event_id, row["media_token"], "preview"))
     assert preview_resp.status_code == 200
     assert preview_resp.headers["content-type"].startswith("video/mp4")
-    assert preview_resp.headers["cache-control"] == "private"
+    assert preview_resp.headers["cache-control"] == "private, max-age=3600, must-revalidate"
     range_resp = client.get(
         media_url(event_id, row["media_token"], "preview"),
         headers={"Range": "bytes=0-99"},
@@ -827,7 +827,7 @@ def test_chunk_upload_out_of_order_duplicate_and_hash(env):
     assert init.status_code == 201
     body = init.json()
     assert set(body) == {"session_id", "chunk_size", "expires_at"}
-    assert body["chunk_size"] == 4194304
+    assert body["chunk_size"] == 1048576
     session_id = body["session_id"]
     chunk_size = body["chunk_size"]
     chunks = [payload[i:i + chunk_size] for i in range(0, total, chunk_size)]
@@ -867,14 +867,14 @@ def test_chunk_resume_after_interruption(env):
     client, settings = env
     login(client)
     event_id = create_event(client)
-    payload = b"\xff\xd8\xff\xe0" + b"Z" * (4_200_000) + b"\xff\xd9"
+    payload = b"\xff\xd8\xff\xe0" + b"Z" * (2_200_000) + b"\xff\xd9"
     total = len(payload)
-    chunk_size = 4194304
+    chunk_size = 1048576
     init = init_upload(client, event_id, "resume.jpg", total, nickname="")
     session_id = init.json()["session_id"]
-    first = payload[:chunk_size]
-    second = payload[chunk_size:]
-    assert put_chunk(client, event_id, session_id, 0, first).status_code == 200
+    chunks = [payload[i:i + chunk_size] for i in range(0, total, chunk_size)]
+    assert len(chunks) == 3
+    assert put_chunk(client, event_id, session_id, 0, chunks[0]).status_code == 200
 
     # Client refreshes/reconnects: fetch received list from the server.
     info = client.get(f"/api/v1/events/{event_id}/uploads/{session_id}")
@@ -890,9 +890,10 @@ def test_chunk_resume_after_interruption(env):
     missing = complete_upload(client, event_id, session_id)
     assert missing.status_code == 409
     assert missing.json()["error"]["code"] == "chunks_missing"
-    assert missing.json()["error"]["missing_chunks"] == [1]
+    assert missing.json()["error"]["missing_chunks"] == [1, 2]
 
-    assert put_chunk(client, event_id, session_id, 1, second).status_code == 200
+    assert put_chunk(client, event_id, session_id, 1, chunks[1]).status_code == 200
+    assert put_chunk(client, event_id, session_id, 2, chunks[2]).status_code == 200
     done = complete_upload(client, event_id, session_id)
     assert done.status_code == 201
     upload_id = done.json()["id"]
@@ -1342,7 +1343,7 @@ def test_chunk_length_validation_missing_chunks_and_complete_idempotent(env):
     client, settings = env
     login(client)
     event_id = create_event(client)
-    chunk_size = 4194304
+    chunk_size = 1048576
     total = chunk_size + 10
     init = init_upload(client, event_id, "multi.jpg", total)
     assert init.status_code == 201

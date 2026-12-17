@@ -485,7 +485,9 @@ def test_admin_uploads_list_all_states_and_media_shape(env, tmp_path):
         f"/api/v1/admin/events/{event_id}/uploads",
         params={"uploader": "Nobody"},
     ).json()
-    assert filtered_none == {"uploads": [], "next_cursor": None}
+    assert filtered_none["uploads"] == []
+    assert filtered_none["next_cursor"] is None
+    assert isinstance(filtered_none["next_since"], str)
 
     by_id = {item["id"]: item for item in seen}
     photo_row = by_id[photo["id"]]
@@ -576,7 +578,7 @@ def test_admin_delete_restore_api_and_error_shapes(env):
     assert restored.status_code == 200
     assert restored.json()["status"] == "active"
     assert restored.json()["task_state"] == "done"
-    assert set(restored.json()["media"]) == {"publish", "medium", "thumb"}
+    assert set(restored.json()["media"]) == {"publish", "large", "medium", "thumb"}
     assert client.get(f"/media/{event_id}/{token}/thumb").status_code == 200
     assert restored.json()["original_url"] is not None
 
@@ -730,7 +732,7 @@ def test_gallery_pagination_since_and_active_only(env):
     for item in body["uploads"]:
         assert item["status"] == "active"
         assert item["uploader_label"] in ("Alex", "Bea")
-        assert set(item["media"]) == {"publish", "medium", "thumb"}
+        assert set(item["media"]) == {"publish", "large", "medium", "thumb"}
 
     page1 = client.get(
         f"/api/v1/events/{event_id}/gallery", params={"limit": 2}
@@ -760,48 +762,50 @@ def test_gallery_pagination_since_and_active_only(env):
         params={"uploader": "Alex", "cursor": ids[1], "limit": 5},
     ).json()
     assert [item["id"] for item in alex_page2["uploads"]] == [ids[0]]
+    baseline = "1970-01-01T00:00:00Z|0"
+    assert isinstance(body["next_since"], str)
     alex_since = client.get(
         f"/api/v1/events/{event_id}/gallery",
-        params={"uploader": "Alex", "since": ids[0]},
+        params={"uploader": "Alex", "since": baseline},
     ).json()
-    assert [item["id"] for item in alex_since["uploads"]] == [ids[1]]
-    assert client.get(
+    assert [item["id"] for item in alex_since["uploads"]] == ids[:2]
+    nobody = client.get(
         f"/api/v1/events/{event_id}/gallery", params={"uploader": "Nobody"}
-    ).json() == {"uploads": [], "next_cursor": None}
-
-    # since is ascending, supports incremental next_cursor by passing it
-    # back as since, and takes precedence over cursor if both are sent.
-    incremental = client.get(
-        f"/api/v1/events/{event_id}/gallery", params={"since": ids[0]}
     ).json()
-    assert [item["id"] for item in incremental["uploads"]] == ids[1:]
-    assert incremental["next_cursor"] is None
+    assert nobody["uploads"] == [] and nobody["next_cursor"] is None
+    assert isinstance(nobody["next_since"], str)
+
+    # v1.4: since is an opaque (ready_at,id) ascending cursor returned as
+    # next_since; takes precedence over cursor if both are sent.
+    incremental = client.get(
+        f"/api/v1/events/{event_id}/gallery", params={"since": baseline}
+    ).json()
+    assert [item["id"] for item in incremental["uploads"]] == ids
     step1 = client.get(
         f"/api/v1/events/{event_id}/gallery",
-        params={"since": ids[0], "limit": 1},
+        params={"since": baseline, "limit": 1},
     ).json()
-    assert [item["id"] for item in step1["uploads"]] == [ids[1]]
-    assert step1["next_cursor"] == ids[1]
+    assert [item["id"] for item in step1["uploads"]] == [ids[0]]
     step2 = client.get(
         f"/api/v1/events/{event_id}/gallery",
-        params={"since": step1["next_cursor"], "limit": 1},
+        params={"since": step1["next_since"], "limit": 1},
     ).json()
-    assert [item["id"] for item in step2["uploads"]] == [ids[2]]
-    assert step2["next_cursor"] is None
+    assert [item["id"] for item in step2["uploads"]] == [ids[1]]
     since_wins = client.get(
         f"/api/v1/events/{event_id}/gallery",
-        params={"since": ids[0], "cursor": ids[2]},
+        params={"since": baseline, "cursor": ids[2]},
     ).json()
-    assert [item["id"] for item in since_wins["uploads"]] == ids[1:]
+    assert [item["id"] for item in since_wins["uploads"]] == ids
     # Invalid cursor is ignored when since is present.
     assert client.get(
         f"/api/v1/events/{event_id}/gallery",
-        params={"since": ids[0], "cursor": "bad"},
+        params={"since": baseline, "cursor": "bad"},
     ).status_code == 200
     empty = client.get(
-        f"/api/v1/events/{event_id}/gallery", params={"since": ids[-1]}
+        f"/api/v1/events/{event_id}/gallery",
+        params={"since": incremental["next_since"]},
     ).json()
-    assert empty == {"uploads": [], "next_cursor": None}
+    assert empty["uploads"] == [] and empty["next_cursor"] is None
 
     for params in ({"limit": 0}, {"limit": "x"}, {"cursor": -1}, {"since": "z"}):
         bad = client.get(
