@@ -310,7 +310,7 @@ def test_publish_failed_visible_to_host(env):
     assert failed["failure_code"] in pipeline.FAILURE_CODES
 
 
-def test_large_image_processing_time(env, capsys):
+def test_large_image_processing_time(env):
     client, settings = env
     login(client)
     event_id = create_event(client)
@@ -325,7 +325,6 @@ def test_large_image_processing_time(env, capsys):
     start = time.perf_counter()
     body = upload(client, event_id, payload, "big.jpg")
     elapsed = time.perf_counter() - start
-    print(f"large image {len(payload)} bytes processed in {elapsed:.2f}s")
     assert body["published"] is True
     assert elapsed < 10.0
 

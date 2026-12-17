@@ -286,3 +286,61 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
     assert [row["body"] for row in msgs["messages"]] == ["backup message"]
     restored_app.state.worker.stop()
     restored_client.close()
+
+
+def test_dockerignore_covers_internal_and_cache_paths():
+    dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+    entries = {line.strip() for line in dockerignore.splitlines() if line.strip()}
+    for required in (
+        ".git",
+        ".venv",
+        ".pytest_cache",
+        "**/__pycache__",
+        "data",
+        "docs",
+        "discuss",
+        "demo",
+        "AGENTS.md",
+        "HANDOVER.md",
+        "tests",
+        "scripts",
+        ".env",
+        ".env.*",
+        "frontend/node_modules",
+        "afterglow/static",
+    ):
+        assert required in entries, required
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    copy_lines = [
+        line.strip() for line in dockerfile.splitlines() if line.strip().startswith("COPY ")
+    ]
+    for line in copy_lines:
+        for forbidden in ("docs", "discuss", "data", ".env", "HANDOVER", "tests"):
+            assert forbidden not in line, (line, forbidden)
+
+
+def test_ci_static_consistency_check_is_ordered_and_actionable():
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    build_pos = ci.index("npm run build")
+    check_pos = ci.index("git status --porcelain -- afterglow/static")
+    test_pos = ci.index("pytest -q")
+    assert build_pos < check_pos < test_pos
+    assert "afterglow/static differs from a fresh frontend build" in ci
+    assert "exit 1" in ci[check_pos:test_pos]
+
+
+def test_no_debug_markers_or_console_logs_in_product_source():
+    paths = list((ROOT / "frontend" / "src").rglob("*")) + list(
+        (ROOT / "afterglow").glob("*.py")
+    )
+    violations = []
+    for path in paths:
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for marker in ("TODO", "FIXME", "console.log(", "debugger"):
+            if marker in text:
+                violations.append((str(path.relative_to(ROOT)), marker))
+        if path.suffix == ".py" and "print(" in text:
+            violations.append((str(path.relative_to(ROOT)), "print("))
+    assert violations == []

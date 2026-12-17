@@ -32,6 +32,13 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
+      - name: Verify tracked frontend assets match build
+        run: |
+          if [ -n "$(git status --porcelain -- afterglow/static)" ]; then
+            git status --short -- afterglow/static
+            echo "::error title=Static assets out of sync::afterglow/static differs from a fresh frontend build. Run 'cd frontend && npm ci && npm run build' and commit the updated afterglow/static."
+            exit 1
+          fi
       - name: Install dependencies
         run: pip install -e ".[test]"
       - name: Run tests

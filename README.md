@@ -472,9 +472,14 @@ pytest -q
 bash scripts/privacy_guard.sh
 ```
 
-The frontend calls only relative `/api/v1` and API-returned `/media`
-URLs and generates QR codes locally (no external CDN or online QR
-service). Contract details live in `docs/2026-12-16-接口契约.md` (v1.3).
+`afterglow/static/` is tracked so a clean checkout serves the SPA and
+runs tests immediately. After changing anything under `frontend/src/`,
+run `(cd frontend && npm ci && npm run build)` and commit the updated
+`afterglow/static/`; CI rebuilds the frontend and fails if the tracked
+output differs from the fresh build. The frontend calls only relative
+`/api/v1` and API-returned `/media` URLs and generates QR codes locally
+(no external CDN or online QR service). Contract details live in
+`docs/2026-12-16-接口契约.md` (v1.3).
 
 ## License
 
