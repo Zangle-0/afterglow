@@ -8,6 +8,15 @@ RUN npm run build
 
 FROM python:3.12-slim
 
+ARG VERSION=0.9.0
+ARG SOURCE_URL=""
+
+LABEL org.opencontainers.image.title="追忆 Afterglow" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.licenses="Apache-2.0 AND MIT" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.description="Self-hosted QR photo collection and live wall for gatherings."
+
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     DATA_DIR=/app/data \

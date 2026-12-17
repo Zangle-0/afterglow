@@ -1,6 +1,10 @@
 services:
   afterglow:
-    build: .
+    build:
+      context: .
+      args:
+        VERSION: "${AFTERGLOW_VERSION:-0.9.0}"
+        SOURCE_URL: "${AFTERGLOW_SOURCE_URL:-}"
     image: afterglow:local
     restart: unless-stopped
     ports:

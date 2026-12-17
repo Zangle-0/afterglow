@@ -8,7 +8,7 @@ on the gallery and big screen after metadata-safe processing.
 
 > *Afterglow — everyone's photos, one shared memory.*
 
-## Status: T4 guestbook wall, archive, featured, ZIP and stats
+## Status: v0.9.0 — T5 release ready (Docker + GHCR, guestbook wall, archive, featured, ZIP and stats)
 
 The chain runs end to end: **create event → show LAN/public QR →
 resumable chunk upload → background processing → metadata-stripped

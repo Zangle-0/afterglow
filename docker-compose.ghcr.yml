@@ -1,0 +1,25 @@
+# GHCR image deployment (no local build). Use this file on its own:
+#   docker compose -f docker-compose.ghcr.yml up -d
+# Override the image/tag with AFTERGLOW_IMAGE / AFTERGLOW_TAG if needed.
+services:
+  afterglow:
+    image: "${AFTERGLOW_IMAGE:-ghcr.io/zangle-0/afterglow}:${AFTERGLOW_TAG:-latest}"
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
+      LAN_BASE_URL: "${LAN_BASE_URL:-}"
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-25}"
+      MAX_VIDEO_MB: "${MAX_VIDEO_MB:-500}"
+      DATA_DIR: /app/data
+      PORT: "8000"
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)); raise SystemExit(0 if d.get('status')=='ok' and d.get('ffmpeg') is True and d.get('libx264') is True else 1)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
