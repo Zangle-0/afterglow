@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import os
 import sqlite3
 import time
+import tracemalloc
 import zipfile
 from pathlib import Path
 
@@ -15,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from afterglow import api
 from afterglow import db as db_module
 from afterglow.config import Settings
 from afterglow.db import Database
@@ -743,3 +747,115 @@ def test_export_zip_streams_many_files(env):
     assert len(archive.namelist()) == 55
     assert all("/" in name for name in archive.namelist())
     assert archive.testzip() is None
+
+
+def test_export_zip_sanitizes_traversal_filename(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Zip Safe")
+    event_id = event["id"]
+    upload = upload_photo(client, event_id, filename="../evil.jpg", nickname="Alex")
+    resp = client.get(f"/api/v1/admin/events/{event_id}/export.zip")
+    assert resp.status_code == 200
+    archive = zipfile.ZipFile(io.BytesIO(resp.content))
+    names = archive.namelist()
+    assert names == [f"Alex/{upload['id']}_evil.jpg"]
+    assert all(".." not in name for name in names)
+
+
+def test_export_zip_stream_memory_stays_bounded(tmp_path):
+    data_dir = tmp_path / "data"
+    payload = os.urandom(64 * 1024)
+    uploads = []
+    for index in range(80):
+        rel = f"events/ev/uploads/User/{index}.jpg"
+        path = data_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        uploads.append(
+            {
+                "id": index + 1,
+                "uploader_label": "User",
+                "original_filename": f"photo{index}.jpg",
+                "stored_path": rel,
+            }
+        )
+
+    async def consume():
+        total = 0
+        chunks = 0
+        async for chunk in api.stream_zip_export(uploads, data_dir):
+            total += len(chunk)
+            chunks += 1
+        return total, chunks
+
+    tracemalloc.start()
+    try:
+        total, chunks = asyncio.run(consume())
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # 80 * 64 KiB incompressible originals = ~5.2 MB; a fully buffered
+    # archive would peak above that. Streaming keeps peak far lower.
+    assert total > 5 * 1024 * 1024
+    assert chunks > 10
+    assert peak < 4 * 1024 * 1024, f"peak {peak} bytes suggests full buffering"
+
+
+# -- final T4 contract edge tests --------------------------------------
+
+
+def test_t4_message_default_limit_and_cap(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Many Messages")
+    event_id = event["id"]
+    db = Database(settings.db_path)
+    for index in range(105):
+        db.add_message(event_id, "Alex", f"m{index}")
+    guest = TestClient(create_app(settings))
+
+    default = list_messages(guest, event_id).json()
+    assert len(default["messages"]) == 30
+    assert default["next_cursor"] is not None
+    # limit is capped at 100 for messages.
+    capped = list_messages(guest, event_id, limit=500).json()
+    assert len(capped["messages"]) == 100
+    assert capped["next_cursor"] is not None
+    rest = list_messages(
+        guest, event_id, cursor=capped["next_cursor"], limit=100
+    ).json()
+    assert len(rest["messages"]) == 5
+    assert rest["next_cursor"] is None
+    admin_default = admin_messages(client, event_id).json()
+    assert len(admin_default["messages"]) == 30
+    assert len(admin_messages(client, event_id, limit=500).json()["messages"]) == 100
+
+
+def test_t4_contract_v13_guest_event_archived_and_message_count(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Info")
+    event_id = event["id"]
+    guest = TestClient(create_app(settings))
+    assert post_message(guest, event_id, "one").status_code == 201
+    assert post_message(guest, event_id, "two").status_code == 201
+    info = guest.get(f"/api/v1/events/{event_id}").json()
+    assert info["archived"] is False
+    assert info["message_count"] == 2
+    archived = client.post(f"/api/v1/admin/events/{event_id}/archive").json()
+    assert archived["archived"] is True
+    assert archived["message_count"] == 2
+    assert guest.get(f"/api/v1/events/{event_id}").json()["archived"] is True
+    # Upload init and message post are event_closed while archived; gallery/list read.
+    init = guest.post(
+        f"/api/v1/events/{event_id}/uploads/init",
+        json={"filename": "a.jpg", "total_size": 10, "nickname": "Alex"},
+    )
+    assert init.status_code == 403
+    assert init.json()["error"]["code"] == "event_closed"
+    post = post_message(guest, event_id, "three")
+    assert post.status_code == 403
+    assert post.json()["error"]["code"] == "event_closed"
+    assert list_messages(guest, event_id).status_code == 200
+    assert guest.get(f"/api/v1/events/{event_id}/gallery").status_code == 200

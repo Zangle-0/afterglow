@@ -8,7 +8,7 @@ on the gallery and big screen after metadata-safe processing.
 
 > *Afterglow — everyone's photos, one shared memory.*
 
-## Status: T3 frontend + gallery/live wall
+## Status: T4 guestbook wall, archive, featured, ZIP and stats
 
 The chain runs end to end: **create event → show LAN/public QR →
 resumable chunk upload → background processing → metadata-stripped
@@ -20,49 +20,62 @@ What works today:
 - **Frontend SPA** (React 19 + Vite, source in `frontend/`, build output
   tracked in `afterglow/static/` and also rebuilt in the Docker
   multi-stage build):
-  - `/admin` — password login, event list with photo/video/failed
-    counts, latest upload time and upload switch, event creation
-    (optional passcode), LAN/public QR codes (public is explicitly marked
-    as unconfigured when `PUBLIC_BASE_URL` is empty), copy links, upload
-    toggle, 1:1 thumbnail grid with uploader/time/status, undoable delete,
-    failed retry, localized `failure_code` reasons, and host-only
-    original downloads.
-  - `/e/<event_id>` — passcode gate when needed, nickname remembered in
-    the browser, multi-file upload queue (2 concurrent files, per-file
-    progress and waiting/uploading/processing/done/failed states, 3
-    automatic chunk retries with backoff, localStorage resume, single-file
-    retry), closed-upload notice, masonry gallery (medium for photos,
-    poster_thumb + play badge for videos, 5-minute recent badge),
-    server-side `uploader` filter/search, lightbox (publish for photos,
+  - `/admin` — password login, event list with photo/video/message/failed
+    counts, latest upload time, upload switch, archived badge, event
+    creation (optional passcode), LAN/public QR codes (public explicitly
+    marked unconfigured when `PUBLIC_BASE_URL` is empty), copy links,
+    upload toggle, archive/unarchive switch (archived events show a badge
+    and disable upload actions), 1:1 thumbnail grid with uploader/time/status,
+    featured star toggle, undoable delete, failed retry, localized
+    `failure_code` reasons, host-only original downloads, six-cell stats
+    (uploaders/photos/videos/failed/storage/messages), guestbook moderation
+    (status filter all/active/deleted, delete/undo/restore), and streaming
+    “打包下载” ZIP export by uploader folder.
+  - `/e/<event_id>` — passcode gate when needed, shared nickname
+    remembered in the browser, multi-file upload queue (2 concurrent
+    files, per-file progress and waiting/uploading/processing/done/failed
+    states, 3 automatic chunk retries with backoff, localStorage resume,
+    single-file retry), closed-upload/event-ended notice, guestbook
+    composer (1–500 plain text, direct-to-wall) with messages mixed into
+    the gallery timeline (created_at desc, featured uploads pinned first),
+    masonry gallery (medium for photos, poster_thumb + play badge for
+    videos, 5-minute recent badge, featured badge), server-side `uploader`
+    filter/search and “只看精选” filter, lightbox (publish for photos,
     preview video playback, keyboard/swipe navigation, host-only original
-    download) and 3-second `gallery?since=` polling: new photos fade in at
-    the top when near the top, otherwise a floating “有新照片” button merges
-    them without resetting scroll position.
+    download) and 3-second `gallery?since=` / `messages?since=` polling:
+    new photos fade in at the top when near the top, otherwise a floating
+    “有新照片” button merges them without resetting scroll position.
   - `/e/<event_id>/screen` — full-screen mixed photo/video slideshow
-    (6s photo Ken Burns, video to end or 30s max, 1.1s crossfade), new
-    uploads jump the queue with a “新照片” badge, persistent LAN/public QR
-    codes, pause / previous / next / hide-UI / fullscreen controls,
-    waiting screen with QRs when empty, locked passcode screen with QR
-    unlock hint, bounded DOM for long runs and automatic polling recovery
-    after network loss.
+    (6s photo Ken Burns, video to end or 30s max, 1.1s crossfade), featured
+    uploads first, a paper-quoted guestbook message card every 3 upload
+    slides (new messages join the priority queue via since), new uploads
+    jump the queue with a “新照片” badge, persistent LAN/public QR codes,
+    pause / previous / next / hide-UI / fullscreen controls, waiting screen
+    with QRs when empty, locked passcode screen with QR unlock hint,
+    bounded DOM for long runs and automatic polling recovery after
+    network loss.
   - Visual language follows the “余晖” UI direction: dusk ink (#171009),
     amber accent (#e8833a / #f2b25c), paper text, serif headings and
     sans body using local/system font stacks only (no external CDN).
-- **API**: contract `/api/v1` (v1.2 T3 endpoints) covers admin
-  login/logout/events/detail/toggle/uploads/delete/restore/retry, guest
-  event info/unlock/gallery descending-cursor pagination, ascending
-  `since` incremental polling and `uploader` filtering, plus the
-  resumable chunk upload protocol. Event counts are active-only
+- **API**: contract `/api/v1` (v1.3 T4) covers admin
+  login/logout/events/detail/toggle/uploads/delete/restore/retry/feature,
+  archive/unarchive, export.zip, guestbook message moderation and stats;
+  guest event info/unlock/gallery (descending cursor, since incremental,
+  uploader filter, featured_first) and messages (direct post with 1–500
+  validation, 10/min/IP limit, active-only read, moderation delete/restore),
+  plus the resumable chunk upload protocol. Event counts are active-only
   (`photo_count`/`video_count`/`upload_count`, `failed_count`,
-  `last_upload_at` excluding deleted); host uploads expose the sanitized
-  `failure_code` enum (no raw exception text) and host-only original
-  links. Admin login (5/min) and guest unlock (10/min) are rate-limited
-  per source IP with 429 `rate_limited`; chunk bodies are bounded before
-  buffering. The SPA falls back to `index.html` only for non-`/api/`,
-  non-`/media/`, non-`/healthz` GET requests; unknown `/api/` paths return
-  unified JSON 404. The old Jinja SSR pages and synchronous
-  `/e/<id>/upload` endpoint from the pre-T3 contract were retired when the
-  React pages replaced them; `/healthz` and `/media/...` stay forever.
+  `last_upload_at` excluding deleted); Event adds `archived`,
+  `message_count` and host detail `storage_bytes`/`uploader_count`; Upload
+  adds `featured`; host uploads expose sanitized `failure_code` and
+  host-only original links. Admin login (5/min), guest unlock (10/min) and
+  guest messages (10/min) are rate-limited per X-Forwarded-For first hop
+  or peer address with 429 `rate_limited`; chunk bodies are bounded before
+  buffering. ZIP exports stream through a bounded queue (no whole-archive
+  buffering). The SPA falls back to `index.html` only for non-`/api/`,
+  non-`/media/`, non-`/healthz` GET requests while storage-shaped paths
+  stay 404; unknown `/api/` paths return unified JSON 404. Old Jinja SSR
+  pages were retired in T3; `/healthz` and `/media/...` stay forever.
 - **Media pipeline**:
   - Photos: location/GPS data is stripped by the vendored Fussel privacy
     package (allow-list rebuild, image data never re-encoded; HEIC is
@@ -94,9 +107,6 @@ What works today:
 
 ## Known limitations (by design, later milestones)
 
-- **Guestbook wall** (F1–F4), **archive**, **ZIP export**, **featured
-  pinning** and **activity statistics** are T4 work; the T3 host page
-  leaves room for the guestbook navigation slot.
 - **HDR videos** (HLG/PQ) transcoded to SDR preview may look washed out
   in v1; tone mapping is not implemented.
 - **Live Photo MOV pairing** is not handled yet.
@@ -166,7 +176,6 @@ service). Contract details live in `docs/2026-12-16-接口契约.md` (v1.3, T4 g
 
 ## Roadmap
 
-- **T4** guestbook wall, archive, ZIP export, featured pinning, stats.
 - **T5** release preparation, Docker image build verification and
   backup guidance.
 
