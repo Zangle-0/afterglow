@@ -162,7 +162,7 @@ bash scripts/privacy_guard.sh
 
 The frontend calls only relative `/api/v1` and API-returned `/media`
 URLs and generates QR codes locally (no external CDN or online QR
-service). Contract details live in `docs/2026-12-16-接口契约.md` (v1.2).
+service). Contract details live in `docs/2026-12-16-接口契约.md` (v1.3, T4 guestbook/archive/featured/ZIP/stats; local contract doc synced 2026-12-17).
 
 ## Roadmap
 
