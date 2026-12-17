@@ -58,6 +58,14 @@ def admin_messages(client, event_id, **params):
     )
 
 
+def upload_photo(client, event_id, color=(30, 120, 200), filename="p.jpg", nickname="Alex"):
+    resp = upload_bytes(
+        client, event_id, jpeg_bytes(color), filename=filename, nickname=nickname
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
 def jpeg_bytes(color=(30, 120, 200)) -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", (320, 240), color).save(buffer, "JPEG", quality=90)
@@ -369,3 +377,262 @@ def test_admin_messages_delete_restore_and_filters(env):
     ).json()["error"]["code"] == "invalid_request"
     anon = TestClient(create_app(settings))
     assert anon.get(f"/api/v1/admin/events/{event_id}/messages").status_code == 401
+
+
+# -- archive, featured and event stats (A6, A11, A12) ------------------
+
+
+def test_archive_blocks_upload_and_messages_but_reads_continue(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Archive Me")
+    event_id = event["id"]
+    guest = TestClient(create_app(settings))
+
+    photo = upload_photo(client, event_id)
+    msg = post_message(guest, event_id, "kept message")
+    assert msg.status_code == 201
+
+    # Open chunk session before archive.
+    init = guest.post(
+        f"/api/v1/events/{event_id}/uploads/init",
+        json={"filename": "a.jpg", "total_size": 10, "nickname": "Alex"},
+    )
+    assert init.status_code == 201
+    session_id = init.json()["session_id"]
+    assert guest.put(
+        f"/api/v1/events/{event_id}/uploads/{session_id}/chunks/0",
+        content=b"0123456789",
+        headers={"Content-Type": "application/octet-stream"},
+    ).status_code == 200
+
+    archived = client.post(f"/api/v1/admin/events/{event_id}/archive")
+    assert archived.status_code == 200, archived.text
+    body = archived.json()
+    assert body["archived"] is True
+    assert body["id"] == event_id
+    # Idempotent archive.
+    again = client.post(f"/api/v1/admin/events/{event_id}/archive")
+    assert again.status_code == 200 and again.json()["archived"] is True
+
+    # Open sessions aborted -> chunk/complete session_closed.
+    db = Database(settings.db_path)
+    assert db.get_upload_session(event_id, session_id)["state"] == "aborted"
+    closed_chunk = guest.put(
+        f"/api/v1/events/{event_id}/uploads/{session_id}/chunks/0",
+        content=b"0123456789",
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert closed_chunk.status_code == 409
+    assert closed_chunk.json()["error"]["code"] == "session_closed"
+
+    # New uploads and messages are 403 event_closed (even if upload_open true).
+    refused_init = guest.post(
+        f"/api/v1/events/{event_id}/uploads/init",
+        json={"filename": "b.jpg", "total_size": 10, "nickname": "Alex"},
+    )
+    assert refused_init.status_code == 403
+    assert refused_init.json()["error"]["code"] == "event_closed"
+    refused_msg = post_message(guest, event_id, "blocked")
+    assert refused_msg.status_code == 403
+    assert refused_msg.json()["error"]["code"] == "event_closed"
+
+    # Reads continue: gallery, messages list, media.
+    gallery = guest.get(f"/api/v1/events/{event_id}/gallery")
+    assert gallery.status_code == 200
+    assert [u["id"] for u in gallery.json()["uploads"]] == [photo["id"]]
+    messages = list_messages(guest, event_id)
+    assert messages.status_code == 200
+    assert [m["id"] for m in messages.json()["messages"]] == [msg.json()["id"]]
+    detail = client.get(f"/api/v1/admin/events/{event_id}").json()
+    assert detail["archived"] is True
+    assert client.get(f"/api/v1/events/{event_id}").json()["archived"] is True
+
+    # Unarchive restores writes; upload_open was untouched.
+    unarchived = client.post(f"/api/v1/admin/events/{event_id}/unarchive")
+    assert unarchived.status_code == 200
+    assert unarchived.json()["archived"] is False
+    assert client.post(f"/api/v1/admin/events/{event_id}/unarchive").json()["archived"] is False
+    ok_init = guest.post(
+        f"/api/v1/events/{event_id}/uploads/init",
+        json={"filename": "b.jpg", "total_size": 10, "nickname": "Alex"},
+    )
+    assert ok_init.status_code == 201
+    assert post_message(guest, event_id, "after unarchive").status_code == 201
+
+    # Auth / missing errors.
+    assert client.post("/api/v1/admin/events/missing/archive").status_code == 404
+    assert client.post("/api/v1/admin/events/missing/unarchive").status_code == 404
+    anon = TestClient(create_app(settings))
+    assert anon.post(f"/api/v1/admin/events/{event_id}/archive").status_code == 401
+
+
+def test_archive_with_closed_upload_keeps_v12_uploads_closed_semantics(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Closed")
+    event_id = event["id"]
+    guest = TestClient(create_app(settings))
+    assert client.post(f"/api/v1/admin/events/{event_id}/toggle-upload").status_code == 200
+    # v1.2 semantics preserved when not archived: uploads_closed; messages event_closed.
+    init = guest.post(
+        f"/api/v1/events/{event_id}/uploads/init",
+        json={"filename": "a.jpg", "total_size": 10, "nickname": "Alex"},
+    )
+    assert init.status_code == 403
+    assert init.json()["error"]["code"] == "uploads_closed"
+    msg = post_message(guest, event_id, "closed")
+    assert msg.status_code == 403
+    assert msg.json()["error"]["code"] == "event_closed"
+
+    client.post(f"/api/v1/admin/events/{event_id}/archive")
+    init2 = guest.post(
+        f"/api/v1/events/{event_id}/uploads/init",
+        json={"filename": "a.jpg", "total_size": 10, "nickname": "Alex"},
+    )
+    assert init2.status_code == 403
+    assert init2.json()["error"]["code"] == "event_closed"
+    client.post(f"/api/v1/admin/events/{event_id}/unarchive")
+    init3 = guest.post(
+        f"/api/v1/events/{event_id}/uploads/init",
+        json={"filename": "a.jpg", "total_size": 10, "nickname": "Alex"},
+    )
+    assert init3.status_code == 403
+    assert init3.json()["error"]["code"] == "uploads_closed"
+
+
+def test_feature_unfeature_and_featured_first_gallery(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Featured")
+    event_id = event["id"]
+    guest = TestClient(create_app(settings))
+    other = create_event_api(client, "Other")
+    ids = [
+        upload_photo(client, event_id, (i * 40, 80, 160), f"p{i}.jpg")["id"]
+        for i in range(3)
+    ]
+    assert ids == sorted(ids)
+
+    default = guest.get(f"/api/v1/events/{event_id}/gallery").json()["uploads"]
+    assert [u["id"] for u in default] == [ids[2], ids[1], ids[0]]
+    assert all(u["featured"] is False for u in default)
+
+    featured = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{ids[0]}/feature"
+    )
+    assert featured.status_code == 200
+    assert featured.json()["featured"] is True
+    # Idempotent feature.
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{ids[0]}/feature"
+    ).json()["featured"] is True
+
+    still_default = guest.get(f"/api/v1/events/{event_id}/gallery").json()["uploads"]
+    assert [u["id"] for u in still_default] == [ids[2], ids[1], ids[0]]
+    assert next(u for u in still_default if u["id"] == ids[0])["featured"] is True
+
+    fav_first = guest.get(
+        f"/api/v1/events/{event_id}/gallery", params={"featured_first": 1}
+    ).json()["uploads"]
+    assert [u["id"] for u in fav_first] == [ids[0], ids[2], ids[1]]
+    # Add a second featured: within featured group still id desc.
+    client.post(f"/api/v1/admin/events/{event_id}/uploads/{ids[1]}/feature")
+    fav_first2 = guest.get(
+        f"/api/v1/events/{event_id}/gallery", params={"featured_first": 1}
+    ).json()["uploads"]
+    assert [u["id"] for u in fav_first2] == [ids[1], ids[0], ids[2]]
+
+    unfav = client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{ids[0]}/unfeature"
+    )
+    assert unfav.status_code == 200
+    assert unfav.json()["featured"] is False
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{ids[0]}/unfeature"
+    ).json()["featured"] is False
+    fav_first3 = guest.get(
+        f"/api/v1/events/{event_id}/gallery", params={"featured_first": 1}
+    ).json()["uploads"]
+    assert [u["id"] for u in fav_first3] == [ids[1], ids[2], ids[0]]
+
+    # Errors: wrong event / missing / malformed / anonymous.
+    assert client.post(
+        f"/api/v1/admin/events/{other['id']}/uploads/{ids[0]}/feature"
+    ).status_code == 404
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/99999/feature"
+    ).status_code == 404
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/nope/feature"
+    ).json()["error"]["code"] == "invalid_request"
+    anon = TestClient(create_app(settings))
+    assert anon.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{ids[0]}/feature"
+    ).status_code == 401
+
+
+def test_event_stats_fields_match_known_data(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Stats")
+    event_id = event["id"]
+    guest = TestClient(create_app(settings))
+
+    alex1 = upload_photo(client, event_id, (10, 20, 30), "a1.jpg", "Alex")
+    bea = upload_photo(client, event_id, (40, 50, 60), "b1.jpg", "Bea")
+    # Failed upload does not count in active stats.
+    broken = upload_bytes(
+        client,
+        event_id,
+        b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9",
+        filename="bad.jpg",
+        nickname="Cy",
+    ).json()
+    # Deleted upload does not count either.
+    deleted = upload_photo(client, event_id, (70, 80, 90), "d1.jpg", "Dee")
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{deleted['id']}/delete"
+    ).status_code == 200
+
+    m1 = post_message(guest, event_id, "one", "Alex").json()
+    m2 = post_message(guest, event_id, "two", "Bea").json()
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/messages/{m1['id']}/delete"
+    ).status_code == 200
+
+    db = Database(settings.db_path)
+    expected_storage = 0
+    for upload_id in (alex1["id"], bea["id"]):
+        row = db.get_upload(upload_id)
+        expected_storage += row["size_bytes"]
+        expected_storage += sum(v["bytes"] for v in db.list_variants(upload_id))
+
+    detail = client.get(f"/api/v1/admin/events/{event_id}").json()
+    assert detail["photo_count"] == 2
+    assert detail["video_count"] == 0
+    assert detail["upload_count"] == 2
+    assert detail["failed_count"] == 1
+    assert detail["message_count"] == 1
+    assert detail["uploader_count"] == 2
+    assert detail["storage_bytes"] == expected_storage
+    assert detail["archived"] is False
+
+    # Event list has archived/message_count (stats remain detail-only).
+    listing = client.get("/api/v1/admin/events").json()["events"]
+    item = next(e for e in listing if e["id"] == event_id)
+    assert item["archived"] is False
+    assert item["message_count"] == 1
+    assert "storage_bytes" not in item
+    assert "uploader_count" not in item
+
+    # Guest event info exposes archived/message_count for UI state.
+    info = guest.get(f"/api/v1/events/{event_id}").json()
+    assert info["archived"] is False
+    assert info["message_count"] == 1
+
+    # Delete a message restores message_count to 1 (already m1 deleted) and
+    # creating another active message increments it; restoring m1 increments.
+    post_message(guest, event_id, "three", "Cy")
+    assert client.get(f"/api/v1/admin/events/{event_id}").json()["message_count"] == 2
+    assert db.count_messages(event_id, active_only=False) == 3

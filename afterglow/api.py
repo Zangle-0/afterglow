@@ -79,6 +79,7 @@ def serialize_upload(
         "taken_at": upload.get("taken_at"),
         "created_at": upload["created_at"],
         "task_state": upload.get("task_state", UPLOAD_TASK_DONE),
+        "featured": bool(upload.get("featured")),
     }
     if (
         upload["status"] == "active"
@@ -139,6 +140,7 @@ def serialize_event(
     include_stats: bool = False,
     guest_urls: dict | None = None,
     include_failed_count: bool = False,
+    include_detail_stats: bool = False,
 ) -> dict:
     payload = {
         "id": event["id"],
@@ -147,6 +149,8 @@ def serialize_event(
         "upload_open": bool(event.get("upload_open")),
         "requires_passcode": bool(event.get("passcode_hash")),
         "upload_count": int(event.get("upload_count") or 0),
+        "archived": bool(event.get("archived")),
+        "message_count": int(event.get("message_count") or 0),
     }
     if include_stats:
         payload["photo_count"] = int(event.get("photo_count") or 0)
@@ -156,6 +160,9 @@ def serialize_event(
         payload["guest_urls"] = guest_urls
     if include_failed_count:
         payload["failed_count"] = int(event.get("failed_count") or 0)
+    if include_detail_stats:
+        payload["storage_bytes"] = int(event.get("storage_bytes") or 0)
+        payload["uploader_count"] = int(event.get("uploader_count") or 0)
     return payload
 
 
@@ -462,6 +469,7 @@ def register_api_routes(
             include_stats=True,
             guest_urls=guest_urls(request, event_id),
             include_failed_count=True,
+            include_detail_stats=True,
         )
 
     @app.post("/api/v1/admin/events/{event_id}/toggle-upload")
@@ -477,6 +485,85 @@ def register_api_routes(
         if not new_open:
             sessions.abort_event_sessions(db, settings.data_dir, event_id)
         return {"upload_open": new_open}
+
+    @app.post("/api/v1/admin/events/{event_id}/archive")
+    def admin_archive_event(request: Request, event_id: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        db.set_event_archived(event_id, True)
+        sessions.abort_event_sessions(db, settings.data_dir, event_id)
+        return serialize_event(
+            db.get_event_overview(event_id),
+            include_stats=True,
+            guest_urls=guest_urls(request, event_id),
+            include_failed_count=True,
+            include_detail_stats=True,
+        )
+
+    @app.post("/api/v1/admin/events/{event_id}/unarchive")
+    def admin_unarchive_event(request: Request, event_id: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        db.set_event_archived(event_id, False)
+        return serialize_event(
+            db.get_event_overview(event_id),
+            include_stats=True,
+            guest_urls=guest_urls(request, event_id),
+            include_failed_count=True,
+            include_detail_stats=True,
+        )
+
+    @app.post(
+        "/api/v1/admin/events/{event_id}/uploads/{upload_id}/feature"
+    )
+    def admin_feature_upload(
+        request: Request, event_id: str, upload_id: str
+    ):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        try:
+            parsed_upload_id = int(upload_id)
+        except ValueError:
+            return api_error(400, "invalid_request", "Invalid upload id.")
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        upload = db.get_upload(parsed_upload_id)
+        if upload is None or upload["event_id"] != event_id:
+            return api_error(404, "not_found", "Not found.")
+        db.set_upload_featured(parsed_upload_id, True)
+        return serialize_upload(
+            db, db.get_upload(parsed_upload_id), host=True
+        )
+
+    @app.post(
+        "/api/v1/admin/events/{event_id}/uploads/{upload_id}/unfeature"
+    )
+    def admin_unfeature_upload(
+        request: Request, event_id: str, upload_id: str
+    ):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        try:
+            parsed_upload_id = int(upload_id)
+        except ValueError:
+            return api_error(400, "invalid_request", "Invalid upload id.")
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        upload = db.get_upload(parsed_upload_id)
+        if upload is None or upload["event_id"] != event_id:
+            return api_error(404, "not_found", "Not found.")
+        db.set_upload_featured(parsed_upload_id, False)
+        return serialize_upload(
+            db, db.get_upload(parsed_upload_id), host=True
+        )
 
     @app.get("/api/v1/admin/events/{event_id}/uploads")
     def admin_list_uploads(request: Request, event_id: str):
@@ -624,7 +711,7 @@ def register_api_routes(
 
     @app.get("/api/v1/events/{event_id}")
     def guest_event_info(request: Request, event_id: str):
-        event = db.get_event(event_id)
+        event = db.get_event_overview(event_id)
         if event is None:
             return api_error(404, "not_found", "Not found.")
         return {
@@ -634,6 +721,8 @@ def register_api_routes(
             "requires_passcode": bool(event.get("passcode_hash")),
             "unlocked": event_unlocked(request, event),
             "guest_urls": guest_urls(request, event_id),
+            "archived": bool(event.get("archived")),
+            "message_count": int(event.get("message_count") or 0),
         }
 
     @app.post("/api/v1/events/{event_id}/unlock")
@@ -676,6 +765,10 @@ def register_api_routes(
         if error is not None:
             return error
         uploader = request.query_params.get("uploader")
+        featured_first = request.query_params.get("featured_first") in (
+            "1",
+            "true",
+        )
         host = bool(settings.admin_configured and is_admin(request))
         rows, next_cursor = db.list_uploads_page(
             event_id,
@@ -684,6 +777,7 @@ def register_api_routes(
             limit=limit,
             only_published=True,
             uploader=uploader,
+            featured_first=featured_first,
         )
         return {
             "uploads": [
