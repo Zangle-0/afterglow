@@ -25,19 +25,19 @@ PyPI or npm packages).
 
 ## Screenshots
 
-The four screenshots below are populated by the release capture step
+The four screenshots below were captured from a local instance
 with synthetic demo data (no real guests or personal photos).
 
-![Guest gallery on mobile — 宾客画廊（手机宽）](docs/assets/screenshots/guest-gallery-mobile.png)
+![Guest gallery on mobile — 宾客画廊（手机宽）](assets/screenshots/guest-gallery-mobile.png)
 *Guest gallery on mobile: masonry photos/videos, guestbook message cards, uploader filters and featured badge (synthetic demo data).*
 
-![Upload queue — 上传队列](docs/assets/screenshots/upload-queue.png)
+![Upload queue — 上传队列](assets/screenshots/upload-queue.png)
 *Guest upload queue: two concurrent files, per-file progress, processing states and retry (synthetic demo data).*
 
-![Big screen — 大屏轮播](docs/assets/screenshots/big-screen.png)
+![Big screen — 大屏轮播](assets/screenshots/big-screen.png)
 *Big-screen slideshow: featured photos/videos interleaved with guestbook cards, QR corner and controls (synthetic demo data).*
 
-![Host admin — 主持人后台](docs/assets/screenshots/host-admin.png)
+![Host admin — 主持人后台](assets/screenshots/host-admin.png)
 *Host admin: QR codes, archive toggle, stats, featured thumbnails, guestbook moderation and ZIP export (synthetic demo data).*
 
 ## What works today
