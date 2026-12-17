@@ -15,6 +15,8 @@ Schema history:
 - T2b: uploads gains kind, duration_s, video_codec and task_state;
   adds the durable tasks queue and resumable upload_sessions tables.
   Restart recovery resets leftover running tasks to queued.
+- T4: events gains archived; uploads gains featured; adds messages
+  table. All migrations are idempotent and preserve existing rows.
 
 Upload status values:
 - "processing": accepted and queued/being processed, not published yet.
@@ -40,7 +42,8 @@ CREATE TABLE IF NOT EXISTS events (
     name          TEXT NOT NULL,
     created_at    TEXT NOT NULL,
     passcode_hash TEXT,
-    upload_open   INTEGER NOT NULL DEFAULT 1
+    upload_open   INTEGER NOT NULL DEFAULT 1,
+    archived      INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS uploads (
@@ -62,7 +65,8 @@ CREATE TABLE IF NOT EXISTS uploads (
     kind              TEXT NOT NULL DEFAULT 'photo',
     duration_s        REAL,
     video_codec       TEXT,
-    task_state        TEXT NOT NULL DEFAULT 'done'
+    task_state        TEXT NOT NULL DEFAULT 'done',
+    featured          INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS variants (
@@ -101,9 +105,19 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
     expires_at     TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS messages (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id     TEXT NOT NULL REFERENCES events(id),
+    author_label TEXT NOT NULL,
+    body         TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'active',
+    created_at   TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_uploads_event ON uploads(event_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state, id);
 CREATE INDEX IF NOT EXISTS idx_sessions_event ON upload_sessions(event_id, state);
+CREATE INDEX IF NOT EXISTS idx_messages_event ON messages(event_id, status, id);
 """
 
 # Columns added by the T2a migration: name -> ALTER TABLE definition.
@@ -125,10 +139,17 @@ _T2B_UPLOAD_COLUMNS = {
     "task_state": "TEXT NOT NULL DEFAULT 'done'",
 }
 
+# Columns added by the T4 migration.
+_T4_EVENT_COLUMNS = {"archived": "INTEGER NOT NULL DEFAULT 0"}
+_T4_UPLOAD_COLUMNS = {"featured": "INTEGER NOT NULL DEFAULT 0"}
+
 STATUS_PROCESSING = "processing"
 STATUS_ACTIVE = "active"
 STATUS_DELETED = "deleted"
 STATUS_PUBLISH_FAILED = "publish_failed"
+
+MESSAGE_ACTIVE = "active"
+MESSAGE_DELETED = "deleted"
 
 TASK_QUEUED = "queued"
 TASK_RUNNING = "running"
@@ -189,7 +210,7 @@ class Database:
     # -- migration ---------------------------------------------------
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
-        """Add T2a/T2b columns to uploads; safe to run repeatedly."""
+        """Add T2a/T2b/T4 columns; safe to run repeatedly."""
         existing = {
             row["name"]
             for row in conn.execute("PRAGMA table_info(uploads)").fetchall()
@@ -197,10 +218,20 @@ class Database:
         for column, definition in {
             **_T2A_UPLOAD_COLUMNS,
             **_T2B_UPLOAD_COLUMNS,
+            **_T4_UPLOAD_COLUMNS,
         }.items():
             if column not in existing:
                 conn.execute(
                     f"ALTER TABLE uploads ADD COLUMN {column} {definition}"
+                )
+        event_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(events)").fetchall()
+        }
+        for column, definition in _T4_EVENT_COLUMNS.items():
+            if column not in event_columns:
+                conn.execute(
+                    f"ALTER TABLE events ADD COLUMN {column} {definition}"
                 )
         # T2b follow-up: upload_sessions records the upload created by
         # complete so repeated complete calls can return the same Upload.
@@ -280,7 +311,17 @@ class Database:
         " AS upload_count,"
         " COALESCE(SUM(CASE WHEN u.status = ? THEN 1 ELSE 0 END), 0)"
         " AS failed_count,"
-        " MAX(CASE WHEN u.status != ? THEN u.created_at END) AS last_upload_at"
+        " MAX(CASE WHEN u.status != ? THEN u.created_at END) AS last_upload_at,"
+        " (SELECT COUNT(*) FROM messages m"
+        "  WHERE m.event_id = e.id AND m.status = 'active') AS message_count,"
+        " COALESCE((SELECT SUM(u2.size_bytes) FROM uploads u2"
+        "  WHERE u2.event_id = e.id AND u2.status = 'active'), 0)"
+        " + COALESCE((SELECT SUM(v.bytes) FROM variants v"
+        "  JOIN uploads u3 ON u3.id = v.upload_id"
+        "  WHERE u3.event_id = e.id AND u3.status = 'active'), 0)"
+        " AS storage_bytes,"
+        " COUNT(DISTINCT CASE WHEN u.status = 'active'"
+        "  THEN u.uploader_label END) AS uploader_count"
         " FROM events e LEFT JOIN uploads u ON u.event_id = e.id"
     )
 
@@ -307,6 +348,91 @@ class Database:
                 "UPDATE events SET upload_open = ? WHERE id = ?",
                 (1 if open_ else 0, event_id),
             )
+
+    def set_event_archived(self, event_id: str, archived: bool) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE events SET archived = ? WHERE id = ?",
+                (1 if archived else 0, event_id),
+            )
+
+    # -- messages ----------------------------------------------------
+
+    def add_message(self, event_id: str, author_label: str, body: str) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO messages (event_id, author_label, body, status,"
+                " created_at) VALUES (?, ?, ?, ?, ?)",
+                (
+                    event_id,
+                    author_label,
+                    body,
+                    MESSAGE_ACTIVE,
+                    utc_now_iso(),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def get_message(self, message_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM messages WHERE id = ?", (message_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_message_status(self, message_id: int, status: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE messages SET status = ? WHERE id = ?",
+                (status, message_id),
+            )
+
+    def list_messages_page(
+        self,
+        event_id: str,
+        *,
+        cursor: int | None = None,
+        since: int | None = None,
+        limit: int = 30,
+        status: str | None = None,
+    ) -> tuple[list[dict], int | None]:
+        """Paginated messages: id desc cursor (or id asc with since)."""
+        clauses = ["event_id = ?"]
+        params: list = [event_id]
+        if status is not None and status != "all":
+            clauses.append("status = ?")
+            params.append(status)
+        if since is not None:
+            clauses.append("id > ?")
+            params.append(since)
+            order = "id ASC"
+        else:
+            if cursor is not None:
+                clauses.append("id < ?")
+                params.append(cursor)
+            order = "id DESC"
+        sql = (
+            "SELECT * FROM messages WHERE "
+            + " AND ".join(clauses)
+            + f" ORDER BY {order} LIMIT ?"
+        )
+        params.append(limit + 1)
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        next_cursor = int(rows[-1]["id"]) if has_more and rows else None
+        return [dict(r) for r in rows], next_cursor
+
+    def count_messages(self, event_id: str, *, active_only: bool = True) -> int:
+        sql = "SELECT COUNT(*) AS n FROM messages WHERE event_id = ?"
+        params: list = [event_id]
+        if active_only:
+            sql += " AND status = ?"
+            params.append(MESSAGE_ACTIVE)
+        with self._connect() as conn:
+            row = conn.execute(sql, params).fetchone()
+        return int(row["n"])
 
     # -- uploads -----------------------------------------------------
 
@@ -369,6 +495,16 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def list_active_uploads(self, event_id: str) -> list[dict]:
+        """Active uploads ordered by uploader folder then id (ZIP order)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM uploads WHERE event_id = ? AND status = ?"
+                " ORDER BY uploader_label ASC, id ASC",
+                (event_id, STATUS_ACTIVE),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def list_uploads_page(
         self,
         event_id: str,
@@ -378,6 +514,7 @@ class Database:
         limit: int = 100,
         only_published: bool = False,
         uploader: str | None = None,
+        featured_first: bool = False,
     ) -> tuple[list[dict], int | None]:
         """Paginated uploads per contract v1.2 5.4.
 
@@ -402,7 +539,7 @@ class Database:
             if cursor is not None:
                 clauses.append("id < ?")
                 params.append(cursor)
-            order = "id DESC"
+            order = "featured DESC, id DESC" if featured_first else "id DESC"
         sql = (
             "SELECT * FROM uploads WHERE "
             + " AND ".join(clauses)
@@ -465,6 +602,13 @@ class Database:
             conn.execute(
                 "UPDATE uploads SET status = ? WHERE id = ?",
                 (status, upload_id),
+            )
+
+    def set_upload_featured(self, upload_id: int, featured: bool) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE uploads SET featured = ? WHERE id = ?",
+                (1 if featured else 0, upload_id),
             )
 
     def set_upload_task_state(self, upload_id: int, task_state: str) -> None:
