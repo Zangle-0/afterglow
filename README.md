@@ -133,9 +133,11 @@ with synthetic demo data (no real guests or personal photos).
 
 Requirements: Linux host with Docker Engine and Compose v2, `git`,
 `openssl` (or generate the password with any password manager), and a
-writable `data/` directory. The examples use port `8000` and the
-documentation LAN address `192.168.1.10`; replace `192.168.1.10` with
-your server's LAN IP.
+writable `data/` directory. The backup script also needs either
+`sqlite3` or `python3` (with the standard library `sqlite3` module) on
+the host. The examples use port `8000` and the documentation LAN
+address `192.168.1.10`; replace `192.168.1.10` with your server's LAN
+IP.
 
 ### 1. Get the project and create `.env`
 
@@ -307,16 +309,29 @@ deployment replace `docker compose -f docker-compose.ghcr.yml` with
 ### Migrate to another machine
 
 1. Run the backup command on the old host.
-2. Copy `backups/afterglow-backup-*.tar.gz` and its `.sha256` to the same
-   `backups/` directory in the project folder on the new host.
-3. Follow the restore steps above on the new host (stop, verify checksum,
-   extract into fresh `data/`, start).
-4. Edit `.env` on the new host: set `LAN_BASE_URL` to its LAN address and
-   `PUBLIC_BASE_URL` to its public URL if reverse-proxied; adjust
-   `PORT`/`AFTERGLOW_UID`/`AFTERGLOW_GID` as needed.
+2. On the new host, prepare the project and `.env` as in Quick start
+   step 1 (clone, `cd afterglow`, `mkdir -p data`, create `.env`). Edit
+   `.env` for the new machine: set `ADMIN_PASSWORD`, `LAN_BASE_URL` to
+   its LAN address, `PUBLIC_BASE_URL` to its public URL if
+   reverse-proxied, and adjust `PORT`/`AFTERGLOW_UID`/`AFTERGLOW_GID`
+   as needed. Do not start the service yet.
+3. Copy `backups/afterglow-backup-*.tar.gz` and its matching `.sha256`
+   to the same `backups/` directory in the project folder on the new
+   host.
+4. Verify the newest archive and extract it into fresh `data/` (still
+   without starting the service):
+
+   ```bash
+   BACKUP=$(ls -1t backups/afterglow-backup-*.tar.gz | head -n 1)
+   (cd backups && sha256sum -c "$(basename "$BACKUP").sha256")
+   rm -rf data && mkdir -p data
+   tar -xzf "$BACKUP" -C data
+   ```
+
 5. Start the service (`docker compose -f docker-compose.ghcr.yml up -d`
-   or `docker compose up -d`), check `/healthz`, and verify an event,
-   photo and message are intact in `/admin`.
+   or `docker compose up -d`), check `/healthz` returns `status: ok`
+   with `ffmpeg`/`libx264` true, and verify an event, photo and message
+   are intact in `/admin`.
 
 ## Upgrade and rollback
 
@@ -418,12 +433,15 @@ above. Always keep the backup made before upgrading.
 
 ## Deployment verification
 
-- **Multi-stage Docker image**: the Node frontend-build + Python
-  runtime/ffmpeg image has been built and run on the NAS Docker host
-  (Compose, healthcheck and LAN upload smoke flow verified there during
-  the T3/T4 deployment). T5 changes only OCI metadata labels and the
-  optional Compose user mapping on top of that verified image
-  definition; the release workflow rebuilds the same Dockerfile.
+- **Multi-stage Docker image**: the T5 v0.9.0 image was built on the NAS
+  Docker host with `docker buildx build --platform linux/amd64 --load`;
+  the injected OCI labels (`version=0.9.0`, title, licenses, source)
+  were inspected, and the image was started in an isolated container on
+  a loopback port with `/healthz` returning
+  `{"status":"ok","ffmpeg":true,"libx264":true}`. The same Dockerfile
+  multi-stage Node + Python/ffmpeg build also passed Compose healthcheck
+  and LAN upload smoke flows on that host during the T3/T4 deployment;
+  the release workflow rebuilds the same Dockerfile.
 - **arm64**: built by the GitHub Actions release workflow with
   `docker/setup-qemu-action` + `docker/build-push-action`; local QEMU
   build was not verified on the Windows development host. Treat arm64
