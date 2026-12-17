@@ -1,5 +1,7 @@
 # Runtime data (SQLite database + uploaded originals) — never commit
 data/
+config/
+backups/
 *.db
 *.db-journal
 *.db-wal

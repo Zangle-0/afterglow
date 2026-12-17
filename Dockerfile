@@ -8,7 +8,7 @@ RUN npm run build
 
 FROM python:3.12-slim
 
-ARG VERSION=0.9.0
+ARG VERSION=0.10.0
 ARG SOURCE_URL=""
 
 LABEL org.opencontainers.image.title="追忆 Afterglow" \
@@ -19,7 +19,8 @@ LABEL org.opencontainers.image.title="追忆 Afterglow" \
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    DATA_DIR=/app/data \
+    CONFIG_DIR=/app/config \
+    UPLOAD_DIR=/app/data \
     PORT=8000
 
 WORKDIR /app
@@ -36,14 +37,14 @@ COPY --from=frontend /app/afterglow/static ./afterglow/static
 COPY third-party ./third-party
 
 RUN pip install --no-cache-dir . \
-    && mkdir -p /app/data \
+    && mkdir -p /app/config /app/data \
     && useradd --create-home --uid 10001 appuser \
     && chown -R appuser:appuser /app
 
 USER appuser
 
 EXPOSE 8000
-VOLUME ["/app/data"]
+VOLUME ["/app/config", "/app/data"]
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import json,os,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8000')+'/healthz', timeout=4)); raise SystemExit(0 if d.get('status')=='ok' and d.get('ffmpeg') is True and d.get('libx264') is True else 1)" || exit 1
