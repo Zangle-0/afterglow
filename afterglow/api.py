@@ -10,6 +10,7 @@ import logging
 import os
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
@@ -19,6 +20,8 @@ from . import pipeline, security, sessions
 from . import video as video_module
 from .config import Settings
 from .db import (
+    MESSAGE_ACTIVE,
+    MESSAGE_DELETED,
     SESSION_ABORTED,
     SESSION_COMPLETED,
     SESSION_OPEN,
@@ -107,6 +110,27 @@ def serialize_upload(
             else None
         )
     return payload
+
+
+def serialize_message(message: dict) -> dict:
+    return {
+        "id": message["id"],
+        "event_id": message["event_id"],
+        "author_label": message["author_label"],
+        "body": message["body"],
+        "status": message["status"],
+        "created_at": message["created_at"],
+    }
+
+
+def clean_message_body(raw: str) -> str | None:
+    """Strip Cc control chars, trim, then require 1-500 chars (no truncation)."""
+    text = "".join(
+        ch for ch in raw if unicodedata.category(ch) != "Cc"
+    ).strip()
+    if not text or len(text) > 500:
+        return None
+    return text
 
 
 def serialize_event(
@@ -254,7 +278,13 @@ def register_api_routes(
         )
         return {"lan": lan, "public": public}
 
-    def parse_pagination(request: Request, *, allow_since: bool = False):
+    def parse_pagination(
+        request: Request,
+        *,
+        allow_since: bool = False,
+        default_limit: int = 100,
+        max_limit: int = 500,
+    ):
         params = request.query_params
 
         def parse_int(name: str, default: int | None = None):
@@ -267,7 +297,7 @@ def register_api_routes(
             return value
 
         try:
-            limit = parse_int("limit", 100)
+            limit = parse_int("limit", default_limit)
             if allow_since and params.get("since") is not None:
                 # since takes precedence over cursor and switches to
                 # id-ascending incremental mode.
@@ -284,7 +314,7 @@ def register_api_routes(
             return None, None, None, api_error(
                 400, "invalid_request", "Invalid pagination parameters."
             )
-        return cursor, since, min(limit, 500), None
+        return cursor, since, min(limit, max_limit), None
 
     def guest_event(request: Request, event_id: str):
         event = db.get_event(event_id)
@@ -294,6 +324,13 @@ def register_api_routes(
             return None, api_error(
                 401, "passcode_required", "This event requires a passcode."
             )
+        return event, None
+
+    def guest_readable_event(request: Request, event_id: str):
+        """Anti-enumerating read/message gate: missing and locked both 404."""
+        event = db.get_event(event_id)
+        if event is None or not event_unlocked(request, event):
+            return None, api_error(404, "not_found", "Not found.")
         return event, None
 
     def open_session_or_error(
@@ -512,6 +549,77 @@ def register_api_routes(
             db, db.get_upload(parsed_upload_id), host=True
         )
 
+    # -- admin messages (T4) -----------------------------------------
+
+    @app.get("/api/v1/admin/events/{event_id}/messages")
+    def admin_list_messages(request: Request, event_id: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        cursor, since, limit, error = parse_pagination(
+            request, allow_since=True, default_limit=30, max_limit=100
+        )
+        if error is not None:
+            return error
+        status = request.query_params.get("status", "all")
+        if status not in ("active", "deleted", "all"):
+            return api_error(400, "invalid_request", "Invalid status filter.")
+        rows, next_cursor = db.list_messages_page(
+            event_id,
+            cursor=cursor,
+            since=since,
+            limit=limit,
+            status=None if status == "all" else status,
+        )
+        return {
+            "messages": [serialize_message(row) for row in rows],
+            "next_cursor": next_cursor,
+        }
+
+    @app.post(
+        "/api/v1/admin/events/{event_id}/messages/{message_id}/delete"
+    )
+    def admin_delete_message(
+        request: Request, event_id: str, message_id: str
+    ):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        try:
+            parsed_message_id = int(message_id)
+        except ValueError:
+            return api_error(400, "invalid_request", "Invalid message id.")
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        message = db.get_message(parsed_message_id)
+        if message is None or message["event_id"] != event_id:
+            return api_error(404, "not_found", "Not found.")
+        db.set_message_status(parsed_message_id, MESSAGE_DELETED)
+        return serialize_message(db.get_message(parsed_message_id))
+
+    @app.post(
+        "/api/v1/admin/events/{event_id}/messages/{message_id}/restore"
+    )
+    def admin_restore_message(
+        request: Request, event_id: str, message_id: str
+    ):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        try:
+            parsed_message_id = int(message_id)
+        except ValueError:
+            return api_error(400, "invalid_request", "Invalid message id.")
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        message = db.get_message(parsed_message_id)
+        if message is None or message["event_id"] != event_id:
+            return api_error(404, "not_found", "Not found.")
+        db.set_message_status(parsed_message_id, MESSAGE_ACTIVE)
+        return serialize_message(db.get_message(parsed_message_id))
+
     # -- guest event info / unlock / gallery ------------------------
 
     @app.get("/api/v1/events/{event_id}")
@@ -581,6 +689,68 @@ def register_api_routes(
             "uploads": [
                 serialize_upload(db, upload, host=host) for upload in rows
             ],
+            "next_cursor": next_cursor,
+        }
+
+    # -- guest messages (T4) -----------------------------------------
+
+    @app.post("/api/v1/events/{event_id}/messages")
+    async def guest_post_message(request: Request, event_id: str):
+        event, error = guest_readable_event(request, event_id)
+        if error is not None:
+            return error
+        if bool(event.get("archived")) or not event["upload_open"]:
+            return api_error(
+                403,
+                "event_closed",
+                "This event is closed for new messages.",
+            )
+        if not limiter.allow(f"message:{client_ip(request)}", 10):
+            return rate_limit_error()
+        try:
+            raw = await request.json()
+        except Exception:
+            raw = None
+        body = _parse_json_object(raw)
+        if (
+            body is None
+            or not isinstance(body.get("nickname", ""), str)
+            or not isinstance(body.get("body"), str)
+        ):
+            return api_error(400, "invalid_request", "Invalid request body.")
+        cleaned = clean_message_body(body["body"])
+        if cleaned is None:
+            return api_error(
+                400,
+                "invalid_request",
+                "Message must be 1-500 characters.",
+            )
+        message_id = db.add_message(
+            event_id, sanitize_label(body.get("nickname", "")), cleaned
+        )
+        return JSONResponse(
+            serialize_message(db.get_message(message_id)), status_code=201
+        )
+
+    @app.get("/api/v1/events/{event_id}/messages")
+    def guest_list_messages(request: Request, event_id: str):
+        event, error = guest_readable_event(request, event_id)
+        if error is not None:
+            return error
+        cursor, since, limit, error = parse_pagination(
+            request, allow_since=True, default_limit=30, max_limit=100
+        )
+        if error is not None:
+            return error
+        rows, next_cursor = db.list_messages_page(
+            event_id,
+            cursor=cursor,
+            since=since,
+            limit=limit,
+            status=MESSAGE_ACTIVE,
+        )
+        return {
+            "messages": [serialize_message(row) for row in rows],
             "next_cursor": next_cursor,
         }
 
@@ -666,6 +836,10 @@ def register_api_routes(
         event, error = guest_event(request, event_id)
         if error is not None:
             return error
+        if bool(event.get("archived")):
+            return api_error(
+                403, "event_closed", "This event is archived and closed for uploads."
+            )
         if not event["upload_open"]:
             return api_error(
                 403, "uploads_closed", "Uploads are closed for this event."

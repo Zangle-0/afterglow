@@ -18,6 +18,44 @@ from afterglow import db as db_module
 from afterglow.config import Settings
 from afterglow.db import Database
 from afterglow.main import create_app
+from support import api_login, upload_bytes, wait_until
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("MAX_UPLOAD_MB", "25")
+    monkeypatch.setenv("MAX_VIDEO_MB", "500")
+    settings = Settings()
+    client = TestClient(create_app(settings))
+    return client, settings
+
+
+def create_event_api(client, name="Dinner", passcode=""):
+    body = {"name": name}
+    if passcode:
+        body["passcode"] = passcode
+    resp = client.post("/api/v1/admin/events", json=body)
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def post_message(client, event_id, body, nickname="Alex"):
+    return client.post(
+        f"/api/v1/events/{event_id}/messages",
+        json={"nickname": nickname, "body": body},
+    )
+
+
+def list_messages(client, event_id, **params):
+    return client.get(f"/api/v1/events/{event_id}/messages", params=params)
+
+
+def admin_messages(client, event_id, **params):
+    return client.get(
+        f"/api/v1/admin/events/{event_id}/messages", params=params
+    )
 
 
 def jpeg_bytes(color=(30, 120, 200)) -> bytes:
@@ -128,3 +166,206 @@ def test_t4_migration_idempotent_on_t3_schema_preserves_old_data(tmp_path):
     assert overview["message_count"] == 1
     assert overview["storage_bytes"] == len(payload) * 2
     assert overview["uploader_count"] == 1
+
+
+# -- messages API (F1-F3) ----------------------------------------------
+
+
+def test_guest_messages_create_validation_and_cleaning(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Wall")
+    event_id = event["id"]
+    guest = TestClient(create_app(settings))
+
+    ok = post_message(guest, event_id, "  hello\x00 world\n\t!", " 小明 ")
+    assert ok.status_code == 201, ok.text
+    body = ok.json()
+    assert body["event_id"] == event_id
+    assert body["author_label"] == "小明"
+    assert body["body"] == "hello world!"
+    assert body["status"] == "active"
+    assert body["id"] >= 1
+    assert body["created_at"].endswith("Z")
+
+    # Blank / control-only / 501 chars and wrong shapes are rejected.
+    for bad_body in ("   ", " \x00\x01\t ", "x" * 501, "", None):
+        resp = post_message(guest, event_id, bad_body)
+        assert resp.status_code == 400, (bad_body, resp.text)
+        assert resp.json()["error"]["code"] == "invalid_request"
+
+    # Exactly 500 chars is allowed (no truncation of 501).
+    exact = post_message(guest, event_id, "字" * 500)
+    assert exact.status_code == 201
+    assert len(exact.json()["body"]) == 500
+    assert list_messages(guest, event_id).json()["messages"][0]["body"] == "字" * 500
+
+    # Nickname cleaning defaults blank/symbol-only to guest; missing nickname ok.
+    guest_msg = guest.post(
+        f"/api/v1/events/{event_id}/messages",
+        json={"body": "no nickname"},
+    )
+    assert guest_msg.status_code == 201
+    assert guest_msg.json()["author_label"] == "guest"
+    sym_msg = post_message(guest, event_id, "symbols", "!!!")
+    assert sym_msg.status_code == 201
+    assert sym_msg.json()["author_label"] == "guest"
+
+    bad_shape = guest.post(
+        f"/api/v1/events/{event_id}/messages", json={"body": 123}
+    )
+    assert bad_shape.status_code == 400
+
+
+def test_guest_messages_pagination_since_and_locked_404(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Paged")
+    event_id = event["id"]
+    guest = TestClient(create_app(settings))
+    ids = []
+    for index in range(5):
+        resp = post_message(guest, event_id, f"m{index}")
+        assert resp.status_code == 201
+        ids.append(resp.json()["id"])
+
+    default = list_messages(guest, event_id).json()
+    assert [m["id"] for m in default["messages"]] == list(reversed(ids))
+    assert default["next_cursor"] is None
+
+    page1 = list_messages(guest, event_id, limit=2).json()
+    assert [m["id"] for m in page1["messages"]] == [ids[4], ids[3]]
+    assert page1["next_cursor"] == ids[3]
+    page2 = list_messages(
+        guest, event_id, cursor=page1["next_cursor"], limit=2
+    ).json()
+    assert [m["id"] for m in page2["messages"]] == [ids[2], ids[1]]
+    assert page2["next_cursor"] == ids[1]
+    page3 = list_messages(
+        guest, event_id, cursor=page2["next_cursor"], limit=2
+    ).json()
+    assert [m["id"] for m in page3["messages"]] == [ids[0]]
+    assert page3["next_cursor"] is None
+
+    # since is ascending, cursor is ignored when both are present.
+    inc = list_messages(guest, event_id, since=ids[0], cursor=ids[4]).json()
+    assert [m["id"] for m in inc["messages"]] == ids[1:]
+    step1 = list_messages(guest, event_id, since=ids[0], limit=2).json()
+    assert [m["id"] for m in step1["messages"]] == [ids[1], ids[2]]
+    assert step1["next_cursor"] == ids[2]
+    step2 = list_messages(guest, event_id, since=step1["next_cursor"]).json()
+    assert [m["id"] for m in step2["messages"]] == ids[3:]
+
+    for bad in ({"limit": 0}, {"limit": "x"}, {"cursor": -1}, {"since": "x"}):
+        resp = list_messages(guest, event_id, **bad)
+        assert resp.status_code == 400
+        assert resp.json()["error"]["code"] == "invalid_request"
+
+    # Locked event: GET and POST are identical 404 to missing event.
+    locked = create_event_api(client, "Locked", "secret")
+    locked_id = locked["id"]
+    locked_get = list_messages(guest, locked_id)
+    missing_get = list_messages(guest, "does-not-exist")
+    assert locked_get.status_code == missing_get.status_code == 404
+    assert locked_get.json() == missing_get.json() == {
+        "error": {"code": "not_found", "message": "Not found."}
+    }
+    locked_post = post_message(guest, locked_id, "hi")
+    missing_post = post_message(guest, "does-not-exist", "hi")
+    assert locked_post.status_code == missing_post.status_code == 404
+    assert locked_post.json() == missing_post.json()
+    # Unlock then post works.
+    assert guest.post(
+        f"/api/v1/events/{locked_id}/unlock", json={"passcode": "secret"}
+    ).status_code == 204
+    assert post_message(guest, locked_id, "unlocked hi").status_code == 201
+
+
+def test_message_rate_limit_and_xff_buckets(env):
+    client, settings = env
+    shared_app = create_app(settings)
+    admin = TestClient(shared_app, client=("198.51.100.40", 5000))
+    api_login(admin)
+    event = create_event_api(admin, "Rate Wall")
+    event_id = event["id"]
+    guest = TestClient(shared_app, client=("198.51.100.41", 5000))
+    for index in range(10):
+        resp = post_message(guest, event_id, f"msg {index}")
+        assert resp.status_code == 201, (index, resp.text)
+    eleventh = post_message(guest, event_id, "msg 10")
+    assert eleventh.status_code == 429
+    assert eleventh.json()["error"]["code"] == "rate_limited"
+    # Fresh XFF first hop gets its own bucket; same first hop shares it.
+    fresh = post_message(
+        guest,
+        event_id,
+        "forwarded",
+        "Forwarded",
+    )
+    assert fresh.status_code == 429
+    xff = {"X-Forwarded-For": "203.0.113.50, 10.0.0.1"}
+    resp = guest.post(
+        f"/api/v1/events/{event_id}/messages",
+        json={"nickname": "Fwd", "body": "hello"},
+        headers=xff,
+    )
+    assert resp.status_code == 201
+
+
+def test_admin_messages_delete_restore_and_filters(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Moderate")
+    event_id = event["id"]
+    other = create_event_api(client, "Other")
+    guest = TestClient(create_app(settings))
+    ids = []
+    for index in range(3):
+        resp = post_message(guest, event_id, f"body {index}")
+        assert resp.status_code == 201
+        ids.append(resp.json()["id"])
+
+    all_msgs = admin_messages(client, event_id).json()
+    assert [m["id"] for m in all_msgs["messages"]] == list(reversed(ids))
+    assert all_msgs["next_cursor"] is None
+
+    deleted = client.post(
+        f"/api/v1/admin/events/{event_id}/messages/{ids[0]}/delete"
+    )
+    assert deleted.status_code == 200
+    assert deleted.json()["status"] == "deleted"
+    # Idempotent delete.
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/messages/{ids[0]}/delete"
+    ).json()["status"] == "deleted"
+    # Guest list hides deleted, host list/filter sees it.
+    assert [m["id"] for m in list_messages(guest, event_id).json()["messages"]] == list(reversed(ids[1:]))
+    active = admin_messages(client, event_id, status="active").json()
+    assert [m["id"] for m in active["messages"]] == list(reversed(ids[1:]))
+    deleted_list = admin_messages(client, event_id, status="deleted").json()
+    assert [m["id"] for m in deleted_list["messages"]] == [ids[0]]
+    # Admin cursor pagination desc.
+    paged = admin_messages(client, event_id, limit=1).json()
+    assert [m["id"] for m in paged["messages"]] == [ids[2]]
+    assert paged["next_cursor"] == ids[2]
+
+    restored = client.post(
+        f"/api/v1/admin/events/{event_id}/messages/{ids[0]}/restore"
+    )
+    assert restored.status_code == 200
+    assert restored.json()["status"] == "active"
+    assert len(list_messages(guest, event_id).json()["messages"]) == 3
+
+    assert admin_messages(client, event_id, status="bogus").status_code == 400
+    assert admin_messages(client, "missing").status_code == 404
+    assert client.post(
+        f"/api/v1/admin/events/{other['id']}/messages/{ids[0]}/delete"
+    ).status_code == 404
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/messages/99999/delete"
+    ).status_code == 404
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/messages/nope/delete"
+    ).json()["error"]["code"] == "invalid_request"
+    anon = TestClient(create_app(settings))
+    assert anon.get(f"/api/v1/admin/events/{event_id}/messages").status_code == 401
