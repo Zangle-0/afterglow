@@ -38,6 +38,7 @@ from .db import (
     UPLOAD_TASK_PROCESSING,
     UPLOAD_TASK_QUEUED,
     Database,
+    parse_upload_since,
 )
 from .uploads import (
     detect_kind,
@@ -64,7 +65,7 @@ def serialize_upload(
     db: Database, upload: dict, *, host: bool = False
 ) -> dict:
     duration_s = upload.get("duration_s")
-    if upload.get("kind", "photo") == "video" and duration_s is not None:
+    if upload.get("kind", "photo") in ("video", "live") and duration_s is not None:
         duration_s = round(float(duration_s), 1)
     else:
         duration_s = None
@@ -82,6 +83,7 @@ def serialize_upload(
         "duration_s": duration_s,
         "taken_at": upload.get("taken_at"),
         "created_at": upload["created_at"],
+        "ready_at": upload.get("ready_at"),
         "task_state": upload.get("task_state", UPLOAD_TASK_DONE),
         "featured": bool(upload.get("featured")),
     }
@@ -188,7 +190,7 @@ def _zip_component(raw: str, fallback: str) -> str:
     return cleaned or fallback
 
 
-def stream_zip_export(uploads: list[dict], data_dir: Path):
+def stream_zip_export(uploads: list[dict], upload_dir: Path):
     """Return an async byte iterator producing a ZIP without buffering it."""
     writer = _ZipQueueWriter()
 
@@ -201,7 +203,7 @@ def stream_zip_export(uploads: list[dict], data_dir: Path):
                 allowZip64=True,
             ) as archive:
                 for upload in uploads:
-                    path = data_dir / upload["stored_path"]
+                    path = upload_dir / upload["stored_path"]
                     if not path.is_file():
                         continue
                     folder = _zip_component(upload["uploader_label"], "guest")
@@ -210,6 +212,16 @@ def stream_zip_export(uploads: list[dict], data_dir: Path):
                         f"{_zip_component(upload['original_filename'], 'file')}"
                     )
                     archive.write(path, f"{folder}/{filename}")
+                    if upload.get("kind") == "live" and upload.get("motion_path"):
+                        motion_path = upload_dir / upload["motion_path"]
+                        if motion_path.is_file():
+                            motion_ext = motion_path.suffix or ".mp4"
+                            motion_name = (
+                                f"{Path(filename).stem}_motion{motion_ext}"
+                            )
+                            archive.write(
+                                motion_path, f"{folder}/{motion_name}"
+                            )
         except _ZipClientGone:
             pass
         except Exception:
@@ -256,6 +268,7 @@ def serialize_event(
         "created_at": event["created_at"],
         "upload_open": bool(event.get("upload_open")),
         "requires_passcode": bool(event.get("passcode_hash")),
+        "strip_metadata": bool(event.get("strip_metadata", 1)),
         "upload_count": int(event.get("upload_count") or 0),
         "archived": bool(event.get("archived")),
         "message_count": int(event.get("message_count") or 0),
@@ -393,6 +406,43 @@ def register_api_routes(
         )
         return {"lan": lan, "public": public}
 
+    def parse_upload_pagination(
+        request: Request,
+        *,
+        default_limit: int = 100,
+        max_limit: int = 500,
+    ):
+        params = request.query_params
+
+        def parse_int(name: str, default: int | None = None):
+            raw = params.get(name)
+            if raw is None:
+                return default
+            value = int(raw)
+            if value < 0:
+                raise ValueError
+            return value
+
+        try:
+            limit = parse_int("limit", default_limit)
+            if params.get("since") is not None:
+                since = parse_upload_since(params.get("since"))
+                if since is None:
+                    raise ValueError
+                cursor = None
+            else:
+                since = None
+                cursor = parse_int("cursor")
+        except (TypeError, ValueError):
+            return None, None, None, api_error(
+                400, "invalid_request", "Invalid pagination parameters."
+            )
+        if limit is None or limit < 1:
+            return None, None, None, api_error(
+                400, "invalid_request", "Invalid pagination parameters."
+            )
+        return cursor, since, min(limit, max_limit), None
+
     def parse_pagination(
         request: Request,
         *,
@@ -462,7 +512,7 @@ def register_api_routes(
                 409, "session_closed", "This upload session is closed."
             )
         if sessions.session_expired(session):
-            sessions.expire_session(db, settings.data_dir, session)
+            sessions.expire_session(db, settings.upload_dir, session)
             return event, None, api_error(
                 409, "session_closed", "This upload session has expired."
             )
@@ -548,11 +598,17 @@ def register_api_routes(
             passcode = ""
         if not isinstance(passcode, str):
             return api_error(400, "invalid_request", "Invalid request body.")
+        strip_metadata = body.get("strip_metadata", True)
+        if not isinstance(strip_metadata, bool):
+            return api_error(400, "invalid_request", "Invalid request body.")
         passcode_hash = (
             security.hash_passcode(passcode) if passcode else None
         )
         event = db.create_event(
-            security.new_event_id(), name.strip(), passcode_hash
+            security.new_event_id(),
+            name.strip(),
+            passcode_hash,
+            strip_metadata=strip_metadata,
         )
         return JSONResponse(
             serialize_event(
@@ -591,7 +647,7 @@ def register_api_routes(
         new_open = not bool(event["upload_open"])
         db.set_upload_open(event_id, new_open)
         if not new_open:
-            sessions.abort_event_sessions(db, settings.data_dir, event_id)
+            sessions.abort_event_sessions(db, settings.upload_dir, event_id)
         return {"upload_open": new_open}
 
     @app.post("/api/v1/admin/events/{event_id}/archive")
@@ -602,7 +658,7 @@ def register_api_routes(
         if db.get_event(event_id) is None:
             return api_error(404, "not_found", "Not found.")
         db.set_event_archived(event_id, True)
-        sessions.abort_event_sessions(db, settings.data_dir, event_id)
+        sessions.abort_event_sessions(db, settings.upload_dir, event_id)
         return serialize_event(
             db.get_event_overview(event_id),
             include_stats=True,
@@ -683,12 +739,12 @@ def register_api_routes(
         uploads = [
             upload
             for upload in db.list_active_uploads(event_id)
-            if (settings.data_dir / upload["stored_path"]).is_file()
+            if (settings.upload_dir / upload["stored_path"]).is_file()
         ]
         if not uploads:
             return api_error(404, "not_found", "Not found.")
         return StreamingResponse(
-            stream_zip_export(uploads, settings.data_dir),
+            stream_zip_export(uploads, settings.upload_dir),
             media_type="application/zip",
             headers={
                 "Content-Disposition": (
@@ -706,18 +762,23 @@ def register_api_routes(
             return error
         if db.get_event(event_id) is None:
             return api_error(404, "not_found", "Not found.")
-        cursor, _, limit, error = parse_pagination(request)
+        cursor, since, limit, error = parse_upload_pagination(request)
         if error is not None:
             return error
         uploader = request.query_params.get("uploader")
-        rows, next_cursor = db.list_uploads_page(
-            event_id, cursor=cursor, limit=limit, uploader=uploader
+        rows, next_cursor, next_since = db.list_uploads_page(
+            event_id,
+            cursor=cursor,
+            since=since,
+            limit=limit,
+            uploader=uploader,
         )
         return {
             "uploads": [
                 serialize_upload(db, upload, host=True) for upload in rows
             ],
             "next_cursor": next_cursor,
+            "next_since": next_since,
         }
 
     @app.post(
@@ -738,7 +799,7 @@ def register_api_routes(
         upload = db.get_upload(parsed_upload_id)
         if upload is None or upload["event_id"] != event_id:
             return api_error(404, "not_found", "Not found.")
-        pipeline.delete_upload(db, settings.data_dir, parsed_upload_id)
+        pipeline.delete_upload(db, settings.upload_dir, parsed_upload_id)
         return serialize_upload(
             db, db.get_upload(parsed_upload_id), host=True
         )
@@ -853,6 +914,7 @@ def register_api_routes(
             "name": event["name"],
             "upload_open": bool(event["upload_open"]),
             "requires_passcode": bool(event.get("passcode_hash")),
+            "strip_metadata": bool(event.get("strip_metadata", 1)),
             "unlocked": event_unlocked(request, event),
             "guest_urls": guest_urls(request, event_id),
             "archived": bool(event.get("archived")),
@@ -893,9 +955,7 @@ def register_api_routes(
         event = db.get_event(event_id)
         if event is None or not event_unlocked(request, event):
             return api_error(404, "not_found", "Not found.")
-        cursor, since, limit, error = parse_pagination(
-            request, allow_since=True
-        )
+        cursor, since, limit, error = parse_upload_pagination(request)
         if error is not None:
             return error
         uploader = request.query_params.get("uploader")
@@ -904,7 +964,7 @@ def register_api_routes(
             "true",
         )
         host = bool(settings.admin_configured and is_admin(request))
-        rows, next_cursor = db.list_uploads_page(
+        rows, next_cursor, next_since = db.list_uploads_page(
             event_id,
             cursor=cursor,
             since=since,
@@ -918,6 +978,7 @@ def register_api_routes(
                 serialize_upload(db, upload, host=host) for upload in rows
             ],
             "next_cursor": next_cursor,
+            "next_since": next_since,
         }
 
     # -- guest messages (T4) -----------------------------------------
@@ -1140,7 +1201,9 @@ def register_api_routes(
             parsed_index = int(index)
         except ValueError:
             return api_error(400, "invalid_request", "Invalid chunk index.")
-        total_chunks = sessions.chunk_count(session["total_size"])
+        total_chunks = sessions.chunk_count(
+            session["total_size"], session["chunk_size"]
+        )
         if parsed_index < 0 or parsed_index >= total_chunks:
             return api_error(
                 400, "invalid_request", "Chunk index out of range."
@@ -1156,11 +1219,11 @@ def register_api_routes(
             )
         try:
             received = sessions.write_chunk(
-                settings.data_dir, event_id, session_id, index, payload
+                settings.upload_dir, event_id, session_id, index, payload
             )
             db.update_session_received(
                 session_id,
-                sessions.received_bytes(settings.data_dir, event_id, session_id),
+                sessions.received_bytes(settings.upload_dir, event_id, session_id),
             )
         except OSError:
             return api_error(
@@ -1179,14 +1242,14 @@ def register_api_routes(
         if session is None:
             return api_error(404, "not_found", "Not found.")
         if session["state"] == SESSION_OPEN and sessions.session_expired(session):
-            sessions.expire_session(db, settings.data_dir, session)
+            sessions.expire_session(db, settings.upload_dir, session)
             session = db.get_upload_session(event_id, session_id)
         return {
             "session_id": session["id"],
             "total_size": session["total_size"],
             "chunk_size": session["chunk_size"],
             "received_chunks": sessions.received_chunks(
-                settings.data_dir, event_id, session_id
+                settings.upload_dir, event_id, session_id
             ),
             "state": session["state"],
         }
@@ -1216,7 +1279,7 @@ def register_api_routes(
                 409, "session_closed", "This upload session is closed."
             )
         if sessions.session_expired(session):
-            sessions.expire_session(db, settings.data_dir, session)
+            sessions.expire_session(db, settings.upload_dir, session)
             return api_error(
                 409, "session_closed", "This upload session has expired."
             )
@@ -1224,9 +1287,11 @@ def register_api_routes(
             return api_error(
                 403, "uploads_closed", "Uploads are closed for this event."
             )
-        total_chunks = sessions.chunk_count(session["total_size"])
+        total_chunks = sessions.chunk_count(
+            session["total_size"], session["chunk_size"]
+        )
         received = set(
-            sessions.received_chunks(settings.data_dir, event_id, session_id)
+            sessions.received_chunks(settings.upload_dir, event_id, session_id)
         )
         missing = [i for i in range(total_chunks) if i not in received]
         if missing:
@@ -1239,9 +1304,9 @@ def register_api_routes(
 
         def abort_session() -> None:
             db.set_session_state(session_id, SESSION_ABORTED)
-            sessions.cleanup_partial(settings.data_dir, event_id, session_id)
+            sessions.cleanup_partial(settings.upload_dir, event_id, session_id)
 
-        directory = sessions.partial_dir(settings.data_dir, event_id, session_id)
+        directory = sessions.partial_dir(settings.upload_dir, event_id, session_id)
         assembled = directory / f".assembled-{session_id[:8]}.tmp"
         digest = hashlib.sha256()
         size = 0
@@ -1251,7 +1316,7 @@ def register_api_routes(
                 with assembled.open("wb") as out:
                     for index in range(total_chunks):
                         part = sessions.chunk_path(
-                            settings.data_dir, event_id, session_id, index
+                            settings.upload_dir, event_id, session_id, index
                         )
                         data = part.read_bytes()
                         out.write(data)
@@ -1322,7 +1387,7 @@ def register_api_routes(
             upload_kind = "video" if kind == "video" else "photo"
             extension, content_type = file_meta(kind)
             dest_dir = (
-                settings.data_dir
+                settings.upload_dir
                 / "events"
                 / event_id
                 / "uploads"
@@ -1338,7 +1403,7 @@ def register_api_routes(
                     "storage_unavailable",
                     "Storage is temporarily unavailable.",
                 )
-            relative = final_path.relative_to(settings.data_dir).as_posix()
+            relative = final_path.relative_to(settings.upload_dir).as_posix()
             upload_id = db.add_upload(
                 event_id=event_id,
                 uploader_label=session["guest_name"],
@@ -1352,7 +1417,7 @@ def register_api_routes(
                 status=STATUS_PROCESSING,
             )
             sessions.mark_complete(db, session_id, upload_id)
-            sessions.cleanup_partial(settings.data_dir, event_id, session_id)
+            sessions.cleanup_partial(settings.upload_dir, event_id, session_id)
             upload = db.get_upload(upload_id)
             payload = serialize_upload(db, upload)
             worker.enqueue(upload_id, f"{upload_kind}_pipeline")

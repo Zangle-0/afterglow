@@ -33,7 +33,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCHEMA = """
@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS events (
     created_at    TEXT NOT NULL,
     passcode_hash TEXT,
     upload_open   INTEGER NOT NULL DEFAULT 1,
-    archived      INTEGER NOT NULL DEFAULT 0
+    archived      INTEGER NOT NULL DEFAULT 0,
+    strip_metadata INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS uploads (
@@ -66,7 +67,9 @@ CREATE TABLE IF NOT EXISTS uploads (
     duration_s        REAL,
     video_codec       TEXT,
     task_state        TEXT NOT NULL DEFAULT 'done',
-    featured          INTEGER NOT NULL DEFAULT 0
+    featured          INTEGER NOT NULL DEFAULT 0,
+    ready_at          TEXT,
+    motion_path       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS variants (
@@ -143,6 +146,32 @@ _T2B_UPLOAD_COLUMNS = {
 _T4_EVENT_COLUMNS = {"archived": "INTEGER NOT NULL DEFAULT 0"}
 _T4_UPLOAD_COLUMNS = {"featured": "INTEGER NOT NULL DEFAULT 0"}
 
+# Columns added by the T6 migration (F-2 / D-1 / F-3 internal motion source).
+_T6_EVENT_COLUMNS = {"strip_metadata": "INTEGER NOT NULL DEFAULT 1"}
+_T6_UPLOAD_COLUMNS = {"ready_at": "TEXT", "motion_path": "TEXT"}
+
+# Opaque incremental cursor baseline (ready_at | id) used before any row exists.
+UPLOAD_SINCE_BASELINE = "1970-01-01T00:00:00Z|0"
+
+
+def encode_upload_since(ready_at: str, upload_id: int) -> str:
+    return f"{ready_at}|{int(upload_id)}"
+
+
+def parse_upload_since(raw: str | None) -> tuple[str, int] | None:
+    if not raw or "|" not in raw:
+        return None
+    ready_at, _, id_raw = raw.rpartition("|")
+    if len(ready_at) < 19 or ready_at[4] != "-" or ready_at[7] != "-":
+        return None
+    try:
+        upload_id = int(id_raw)
+    except (TypeError, ValueError):
+        return None
+    if upload_id < 0:
+        return None
+    return ready_at, upload_id
+
 STATUS_PROCESSING = "processing"
 STATUS_ACTIVE = "active"
 STATUS_DELETED = "deleted"
@@ -191,13 +220,14 @@ def sha256_file(path: Path) -> str | None:
 
 
 class Database:
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, upload_dir: Path | None = None) -> None:
         self.db_path = db_path
+        self.upload_dir = upload_dir or db_path.parent
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(SCHEMA)
             self._migrate(conn)
-            self._backfill(conn)
+            self._backfill(conn, self.upload_dir)
             self._reset_running_tasks(conn)
 
     def _connect(self) -> sqlite3.Connection:
@@ -219,6 +249,7 @@ class Database:
             **_T2A_UPLOAD_COLUMNS,
             **_T2B_UPLOAD_COLUMNS,
             **_T4_UPLOAD_COLUMNS,
+            **_T6_UPLOAD_COLUMNS,
         }.items():
             if column not in existing:
                 conn.execute(
@@ -228,11 +259,20 @@ class Database:
             row["name"]
             for row in conn.execute("PRAGMA table_info(events)").fetchall()
         }
-        for column, definition in _T4_EVENT_COLUMNS.items():
+        for column, definition in {
+            **_T4_EVENT_COLUMNS,
+            **_T6_EVENT_COLUMNS,
+        }.items():
             if column not in event_columns:
                 conn.execute(
                     f"ALTER TABLE events ADD COLUMN {column} {definition}"
                 )
+        # T6 D-1:存量 active 行回填 created_at；幂等。
+        conn.execute(
+            "UPDATE uploads SET ready_at = created_at"
+            " WHERE ready_at IS NULL AND status = ?",
+            (STATUS_ACTIVE,),
+        )
         # T2b follow-up: upload_sessions records the upload created by
         # complete so repeated complete calls can return the same Upload.
         session_columns = {
@@ -265,15 +305,14 @@ class Database:
             (UPLOAD_TASK_QUEUED, UPLOAD_TASK_PROCESSING),
         )
 
-    def _backfill(self, conn: sqlite3.Connection) -> None:
+    def _backfill(self, conn: sqlite3.Connection, upload_dir: Path) -> None:
         """Fill media_token / sha256 for rows that predate T2a."""
         rows = conn.execute(
             "SELECT id, stored_path FROM uploads"
             " WHERE media_token IS NULL OR sha256 IS NULL"
         ).fetchall()
-        data_dir = self.db_path.parent
         for row in rows:
-            digest = sha256_file(data_dir / row["stored_path"])
+            digest = sha256_file(upload_dir / row["stored_path"])
             conn.execute(
                 "UPDATE uploads SET media_token = COALESCE(media_token, ?),"
                 " sha256 = COALESCE(sha256, ?) WHERE id = ?",
@@ -283,14 +322,25 @@ class Database:
     # -- events ------------------------------------------------------
 
     def create_event(
-        self, event_id: str, name: str, passcode_hash: str | None
+        self,
+        event_id: str,
+        name: str,
+        passcode_hash: str | None,
+        *,
+        strip_metadata: bool = True,
     ) -> dict:
         created_at = utc_now_iso()
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO events (id, name, created_at, passcode_hash, upload_open)"
-                " VALUES (?, ?, ?, ?, 1)",
-                (event_id, name, created_at, passcode_hash),
+                "INSERT INTO events (id, name, created_at, passcode_hash,"
+                " upload_open, strip_metadata) VALUES (?, ?, ?, ?, 1, ?)",
+                (
+                    event_id,
+                    name,
+                    created_at,
+                    passcode_hash,
+                    1 if strip_metadata else 0,
+                ),
             )
         return self.get_event(event_id)
 
@@ -449,12 +499,15 @@ class Database:
         task_state: str = UPLOAD_TASK_QUEUED,
         status: str = STATUS_ACTIVE,
     ) -> int:
+        created_at = utc_now_iso()
+        ready_at = created_at if status == STATUS_ACTIVE else None
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO uploads (event_id, uploader_label,"
                 " original_filename, stored_path, size_bytes, content_type,"
-                " created_at, sha256, status, media_token, kind, task_state)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " created_at, sha256, status, media_token, kind, task_state,"
+                " ready_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     event_id,
                     uploader_label,
@@ -462,12 +515,13 @@ class Database:
                     stored_path,
                     size_bytes,
                     content_type,
-                    utc_now_iso(),
+                    created_at,
                     sha256,
                     status,
                     new_media_token(),
                     kind,
                     task_state,
+                    ready_at,
                 ),
             )
             return int(cur.lastrowid)
@@ -510,31 +564,37 @@ class Database:
         event_id: str,
         *,
         cursor: int | None = None,
-        since: int | None = None,
+        since: tuple[str, int] | None = None,
         limit: int = 100,
         only_published: bool = False,
         uploader: str | None = None,
         featured_first: bool = False,
-    ) -> tuple[list[dict], int | None]:
-        """Paginated uploads per contract v1.2 5.4.
+    ) -> tuple[list[dict], int | None, str]:
+        """Paginated uploads per contract v1.4 5.4.
 
         Default order is id descending with ``cursor`` returning rows with
-        id < cursor. ``since`` switches to id-ascending incremental rows
-        with id > since and takes precedence over cursor.
+        id < cursor. ``since`` is a parsed ``(ready_at, id)`` opaque cursor:
+        switches to ready_at/id ascending incremental rows of active uploads
+        and takes precedence over cursor. Returns ``(rows, next_cursor,
+        next_since)``.
         """
-        clauses = ["event_id = ?"]
-        params: list = [event_id]
+        base_clauses = ["event_id = ?"]
+        base_params: list = [event_id]
         if only_published:
-            clauses.append("status = ?")
-            clauses.append("task_state = ?")
-            params.extend([STATUS_ACTIVE, UPLOAD_TASK_DONE])
+            base_clauses.append("status = ?")
+            base_clauses.append("task_state = ?")
+            base_params.extend([STATUS_ACTIVE, UPLOAD_TASK_DONE])
         if uploader is not None:
-            clauses.append("uploader_label = ?")
-            params.append(uploader)
+            base_clauses.append("uploader_label = ?")
+            base_params.append(uploader)
+        clauses = list(base_clauses)
+        params: list = list(base_params)
         if since is not None:
-            clauses.append("id > ?")
-            params.append(since)
-            order = "id ASC"
+            clauses.append("status = ?")
+            clauses.append("ready_at IS NOT NULL")
+            clauses.append("(ready_at > ? OR (ready_at = ? AND id > ?))")
+            params.extend([STATUS_ACTIVE, since[0], since[0], since[1]])
+            order = "ready_at ASC, id ASC"
         else:
             if cursor is not None:
                 clauses.append("id < ?")
@@ -550,8 +610,30 @@ class Database:
             rows = conn.execute(sql, params).fetchall()
         has_more = len(rows) > limit
         rows = rows[:limit]
-        next_cursor = int(rows[-1]["id"]) if has_more and rows else None
-        return [dict(r) for r in rows], next_cursor
+        row_dicts = [dict(r) for r in rows]
+        next_cursor = int(row_dicts[-1]["id"]) if has_more and row_dicts else None
+        if since is not None:
+            if row_dicts:
+                last = row_dicts[-1]
+                next_since = encode_upload_since(last["ready_at"], last["id"])
+            else:
+                next_since = encode_upload_since(since[0], since[1])
+        else:
+            # Global newest active ready cursor (independent of id-desc page).
+            newest_sql = (
+                "SELECT ready_at, id FROM uploads WHERE "
+                + " AND ".join(base_clauses + ["status = ?", "ready_at IS NOT NULL"])
+                + " ORDER BY ready_at DESC, id DESC LIMIT 1"
+            )
+            with self._connect() as conn:
+                newest = conn.execute(
+                    newest_sql, [*base_params, STATUS_ACTIVE]
+                ).fetchone()
+            if newest is not None:
+                next_since = encode_upload_since(newest["ready_at"], newest["id"])
+            else:
+                next_since = UPLOAD_SINCE_BASELINE
+        return row_dicts, next_cursor, next_since
 
     def get_last_task_error(self, upload_id: int) -> str | None:
         """Return the latest task's stored failure code (None if cleared)."""
@@ -645,53 +727,68 @@ class Database:
         duration_s: float | None = None,
         video_codec: str | None = None,
         update_video_meta: bool = False,
+        kind: str | None = None,
+        motion_path: str | None = None,
     ) -> bool:
         """Atomically publish a pipeline result only if not deleted meanwhile.
 
         The status check, upload update and variant registrations happen
         in one write transaction so a concurrent host delete cannot be
-        overwritten by a finishing worker.
+        overwritten by a finishing worker. ready_at is refreshed whenever
+        the upload is finalized active (T6 D-1).
         """
+        ready_at = utc_now_iso() if status == STATUS_ACTIVE else None
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT status FROM uploads WHERE id = ?", (upload_id,)
+                "SELECT status, ready_at FROM uploads WHERE id = ?", (upload_id,)
             ).fetchone()
             if row is None or row["status"] == STATUS_DELETED:
                 return False
+            if ready_at is not None and row["ready_at"] and ready_at <= row["ready_at"]:
+                # A same-second restore/backfill of the same id must still
+                # advance the (ready_at, id) incremental cursor.
+                try:
+                    previous = datetime.strptime(
+                        row["ready_at"], "%Y-%m-%dT%H:%M:%SZ"
+                    ).replace(tzinfo=timezone.utc)
+                    ready_at = (previous + timedelta(seconds=1)).strftime(
+                        "%Y-%m-%dT%H:%M:%SZ"
+                    )
+                except (TypeError, ValueError):
+                    pass
+            assignments = [
+                "sha256 = ?",
+                "status = ?",
+                "width = ?",
+                "height = ?",
+                "taken_at = ?",
+                "pipeline_version = ?",
+                "ready_at = ?",
+                "motion_path = COALESCE(?, motion_path)",
+            ]
+            values: list = [
+                sha256,
+                status,
+                width,
+                height,
+                taken_at,
+                pipeline_version,
+                ready_at,
+                motion_path,
+            ]
             if update_video_meta:
-                conn.execute(
-                    "UPDATE uploads SET sha256 = ?, status = ?, width = ?,"
-                    " height = ?, taken_at = ?, pipeline_version = ?,"
-                    " duration_s = ?, video_codec = ? WHERE id = ?",
-                    (
-                        sha256,
-                        status,
-                        width,
-                        height,
-                        taken_at,
-                        pipeline_version,
-                        duration_s,
-                        video_codec,
-                        upload_id,
-                    ),
-                )
-            else:
-                conn.execute(
-                    "UPDATE uploads SET sha256 = ?, status = ?, width = ?,"
-                    " height = ?, taken_at = ?, pipeline_version = ?"
-                    " WHERE id = ?",
-                    (
-                        sha256,
-                        status,
-                        width,
-                        height,
-                        taken_at,
-                        pipeline_version,
-                        upload_id,
-                    ),
-                )
-            for kind, path, variant_sha, v_width, v_height, size_bytes in variants:
+                assignments.extend(["duration_s = ?", "video_codec = ?"])
+                values.extend([duration_s, video_codec])
+            if kind is not None:
+                assignments.append("kind = ?")
+                values.append(kind)
+            values.append(upload_id)
+            conn.execute(
+                "UPDATE uploads SET " + ", ".join(assignments) + " WHERE id = ?",
+                values,
+            )
+            for variant_kind, path, variant_sha, v_width, v_height, size_bytes in variants:
                 conn.execute(
                     "INSERT INTO variants (upload_id, kind, path, sha256,"
                     " width, height, bytes) VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -701,7 +798,7 @@ class Database:
                     " bytes = excluded.bytes",
                     (
                         upload_id,
-                        kind,
+                        variant_kind,
                         path,
                         variant_sha,
                         v_width,
@@ -725,7 +822,7 @@ class Database:
         with self._connect() as conn:
             cursor = conn.execute(
                 "UPDATE uploads SET sha256 = ?, status = ?, width = ?,"
-                " height = ?, taken_at = ?, pipeline_version = ?"
+                " height = ?, taken_at = ?, pipeline_version = ?, ready_at = NULL"
                 " WHERE id = ? AND status != ?",
                 (
                     sha256,
@@ -739,6 +836,13 @@ class Database:
                 ),
             )
             return cursor.rowcount > 0
+
+    def remove_upload_record(self, upload_id: int) -> None:
+        """Remove an upload row merged into another upload (live pairing)."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM variants WHERE upload_id = ?", (upload_id,))
+            conn.execute("DELETE FROM tasks WHERE upload_id = ?", (upload_id,))
+            conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
 
     # -- task queue --------------------------------------------------
 

@@ -11,10 +11,13 @@ static SPA shell with history fallback for the three frontend routes.
 from __future__ import annotations
 
 import logging
+import shutil
+from datetime import datetime, timezone
+from email.utils import formatdate, parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -50,21 +53,86 @@ def _content_disposition(filename: str) -> str:
     )
 
 
+def _prepare_storage_layout(settings: Settings) -> None:
+    """Apply F-1 layout rules before opening SQLite.
+
+    New layout: config_dir/afterglow.db + upload_dir/events/...
+    Legacy single-dir (DATA_DIR only): both roots are the same directory.
+    New layout with an old database still under UPLOAD_DIR migrates the DB
+    files (plus -wal/-shm) into CONFIG_DIR, leaving originals untouched.
+    If both locations already have afterglow.db, refuse to start without
+    touching either file.
+    """
+    config_dir = settings.config_dir
+    upload_dir = settings.upload_dir
+    config_db = config_dir / "afterglow.db"
+    upload_db = upload_dir / "afterglow.db"
+    if config_dir == upload_dir:
+        config_dir.mkdir(parents=True, exist_ok=True)
+        return
+    config_dir.mkdir(parents=True, exist_ok=True)
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    if upload_db.is_file() and config_db.is_file():
+        raise RuntimeError(
+            "Ambiguous storage layout: database exists in both UPLOAD_DIR "
+            f"({upload_db}) and CONFIG_DIR ({config_db}); refusing to start "
+            "and not overwriting either file."
+        )
+    if upload_db.is_file() and not config_db.is_file():
+        log.info(
+            "migrating legacy database %s -> %s (originals remain in %s)",
+            upload_db,
+            config_db,
+            upload_dir,
+        )
+        shutil.move(str(upload_db), str(config_db))
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(str(upload_db) + suffix)
+            target = Path(str(config_db) + suffix)
+            if sidecar.is_file() and not target.exists():
+                shutil.move(str(sidecar), str(target))
+        log.info(
+            "migrated legacy database from %s to %s; uploads unchanged at %s",
+            upload_db,
+            config_db,
+            upload_dir,
+        )
+
+
+def _format_http_date(timestamp: float) -> str:
+    return formatdate(timestamp, usegmt=True)
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    for candidate in if_none_match.split(","):
+        token = candidate.strip()
+        if token == "*":
+            return True
+        if token.startswith("W/"):
+            token = token[2:].strip()
+        if token == etag:
+            return True
+    return False
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
-    db = Database(settings.db_path)
+    _prepare_storage_layout(settings)
+    db = Database(settings.db_path, settings.upload_dir)
 
     app = FastAPI(title="追忆 (afterglow)", docs_url=None, redoc_url=None)
     app.state.settings = settings
     app.state.db = db
-    worker = TaskWorker(db, settings.data_dir)
+    worker = TaskWorker(db, settings.upload_dir)
 
     # Reconcile published files with the database on startup:
     # orphans out, missing photo variants regenerated, legacy T1 uploads
     # published (or marked publish_failed) for the first time. Missing
-    # video variants are queued so large transcodes do not block startup.
-    pipeline.sweep_all(db, settings.data_dir, defer_video=True)
-    sessions.sweep_expired_sessions(db, settings.data_dir)
+    # variants are queued so large transcodes/backfills do not block startup.
+    pipeline.sweep_all(db, settings.upload_dir, defer_video=True)
+    sessions.sweep_expired_sessions(db, settings.upload_dir)
     missing_tools = video.missing_media_tools()
     if missing_tools:
         log.critical(
@@ -129,7 +197,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             upload = db.get_upload_by_token(event_id, media_token)
             if upload is None or upload["status"] == STATUS_DELETED:
                 return JSONResponse({"detail": "Not found."}, status_code=404)
-            path = settings.data_dir / upload["stored_path"]
+            path = settings.upload_dir / upload["stored_path"]
             if not path.is_file():
                 return JSONResponse({"detail": "Not found."}, status_code=404)
             filename = _safe_download_name(
@@ -155,7 +223,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         variant = db.get_variant(upload["id"], kind)
         if variant is None:
             return JSONResponse({"detail": "Not found."}, status_code=404)
-        path = settings.data_dir / variant["path"]
+        path = settings.upload_dir / variant["path"]
         if not path.is_file():
             return JSONResponse({"detail": "Not found."}, status_code=404)
         if path.suffix == ".png":
@@ -164,13 +232,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type = "video/mp4"
         else:
             media_type = "image/jpeg"
+        stat = path.stat()
+        etag = f'"{variant["sha256"]}"'
+        last_modified = _format_http_date(stat.st_mtime)
+        cache_headers = {
+            "Cache-Control": "private, max-age=3600, must-revalidate",
+            "ETag": etag,
+            "Last-Modified": last_modified,
+            "X-Content-Type-Options": "nosniff",
+        }
+        if _etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=cache_headers)
+        if not request.headers.get("if-none-match"):
+            ims = request.headers.get("if-modified-since")
+            if ims:
+                try:
+                    ims_dt = parsedate_to_datetime(ims)
+                    if ims_dt.tzinfo is None:
+                        ims_dt = ims_dt.replace(tzinfo=timezone.utc)
+                    file_dt = datetime.fromtimestamp(
+                        int(stat.st_mtime), tz=timezone.utc
+                    )
+                    if file_dt <= ims_dt.astimezone(timezone.utc):
+                        return Response(status_code=304, headers=cache_headers)
+                except (TypeError, ValueError, OverflowError):
+                    pass
         return FileResponse(
             path,
             media_type=media_type,
-            headers={
-                "Cache-Control": "private",
-                "X-Content-Type-Options": "nosniff",
-            },
+            headers=cache_headers,
         )
 
     # -- frontend SPA ------------------------------------------------
