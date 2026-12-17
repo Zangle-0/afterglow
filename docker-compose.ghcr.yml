@@ -4,6 +4,7 @@
 services:
   afterglow:
     image: "${AFTERGLOW_IMAGE:-ghcr.io/zangle-0/afterglow}:${AFTERGLOW_TAG:-latest}"
+    user: "${AFTERGLOW_UID:-10001}:${AFTERGLOW_GID:-10001}"
     restart: unless-stopped
     ports:
       - "${PORT:-8000}:8000"
