@@ -272,9 +272,11 @@ def test_f1_legacy_layout_auto_migration_logs_and_conflict_refuses(
     assert (config / "afterglow.db").is_file()
     assert not (upload / "afterglow.db").exists()
     assert original.read_bytes() == b"original"
-    joined = "\n".join(record.getMessage() for record in caplog.records)
-    assert str(upload / "afterglow.db") in joined
-    assert str(config / "afterglow.db") in joined
+    joined = os.path.normcase(
+        "\n".join(record.getMessage() for record in caplog.records)
+    )
+    assert os.path.normcase(str(upload / "afterglow.db")) in joined
+    assert os.path.normcase(str(config / "afterglow.db")) in joined
     # Idempotent restart: no further move/error.
     _prepare_storage_layout(settings)
 
@@ -283,8 +285,9 @@ def test_f1_legacy_layout_auto_migration_logs_and_conflict_refuses(
     before_config = (config / "afterglow.db").read_bytes()
     with pytest.raises(RuntimeError) as exc:
         _prepare_storage_layout(settings)
-    assert str(config / "afterglow.db") in str(exc.value)
-    assert str(upload / "afterglow.db") in str(exc.value)
+    conflict_message = os.path.normcase(str(exc.value))
+    assert os.path.normcase(str(config / "afterglow.db")) in conflict_message
+    assert os.path.normcase(str(upload / "afterglow.db")) in conflict_message
     assert (upload / "afterglow.db").read_bytes() == b"upload-legacy"
     assert (config / "afterglow.db").read_bytes() == before_config
 
