@@ -82,7 +82,7 @@ with synthetic demo data (no real guests or personal photos).
   - Visual language follows the “余晖” UI direction: dusk ink (#171009),
     amber accent (#e8833a / #f2b25c), paper text, serif headings and
     sans body using local/system font stacks only (no external CDN).
-- **API**: contract `/api/v1` (v1.3) covers admin
+- **API**: contract `/api/v1` (v1.4) covers admin
   login/logout/events/detail/toggle/uploads/delete/restore/retry/feature,
   archive/unarchive, export.zip, guestbook message moderation and stats;
   guest event info/unlock/gallery (descending cursor, since incremental,
@@ -497,7 +497,7 @@ run `(cd frontend && npm ci && npm run build)` and commit the updated
 output differs from the fresh build. The frontend calls only relative
 `/api/v1` and API-returned `/media` URLs and generates QR codes locally
 (no external CDN or online QR service). Contract details live in
-`docs/2026-12-16-接口契约.md` (v1.3).
+`docs/2026-12-16-接口契约.md` (v1.4).
 
 ## License
 
