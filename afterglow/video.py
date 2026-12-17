@@ -94,9 +94,9 @@ def probe_video(path: Path) -> dict:
             "-v",
             "error",
             "-show_entries",
-            "format=duration:format_tags=creation_time"
+            "format=duration:format_tags=creation_time,location"
             ":stream=codec_type,codec_name,width,height"
-            ":stream_tags=creation_time",
+            ":stream_tags=creation_time,location",
             "-of",
             "json",
             str(path),
@@ -140,9 +140,26 @@ def probe_video(path: Path) -> dict:
             taken_at = _creation_time(stream.get("tags"))
             if taken_at is not None:
                 break
+
+    def _location(*tag_sets: dict | None) -> str | None:
+        for tag_set in tag_sets:
+            for key, value in (tag_set or {}).items():
+                if key.lower() == "location" and value:
+                    text = str(value).strip()
+                    if text:
+                        return text
+        return None
+
+    location = _location((payload.get("format") or {}).get("tags"))
+    if location is None:
+        for stream in video_streams:
+            location = _location(stream.get("tags"))
+            if location is not None:
+                break
     return {
         "duration_s": duration_s,
         "taken_at": taken_at,
+        "location": location,
         "width": int(width),
         "height": int(height),
         "video_codec": video_stream.get("codec_name") or "",
@@ -159,8 +176,15 @@ def validate_video_file(path: Path) -> dict:
         raise VideoError(str(exc)) from exc
 
 
-def transcode_preview(src: Path, dst: Path) -> dict:
-    """Transcode to an H.264 fit-box preview with all metadata stripped."""
+def transcode_preview(
+    src: Path, dst: Path, *, strip_metadata: bool = True
+) -> dict:
+    """Transcode to an H.264 fit-box preview.
+
+    Default (strip_metadata=True) clears all metadata. With F-2 preserved
+    mode only creation_time and location are carried over to the format
+    tags; all other container/stream tags stay off the output.
+    """
     if missing_media_tools():
         raise VideoError("ffmpeg/ffprobe not available")
     info = probe_video(src)
@@ -186,6 +210,11 @@ def transcode_preview(src: Path, dst: Path) -> dict:
         args += ["-c:a", "aac"]
     else:
         args += ["-an"]
+    if not strip_metadata:
+        if info.get("taken_at"):
+            args += ["-metadata", f"creation_time={info['taken_at']}"]
+        if info.get("location"):
+            args += ["-metadata", f"location={info['location']}"]
     args += ["-movflags", "+faststart", str(dst)]
     result = _run(args)
     if result.returncode != 0 or not dst.is_file() or dst.stat().st_size == 0:

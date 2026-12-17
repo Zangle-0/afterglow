@@ -23,7 +23,8 @@ from .db import (
     Database,
 )
 
-CHUNK_SIZE = 4 * 1024 * 1024  # 4194304, fixed by the API contract
+CHUNK_SIZE = 1024 * 1024  # 1048576 (1 MB), contract v1.4
+LEGACY_CHUNK_SIZE = 4 * 1024 * 1024
 SESSION_TTL_HOURS = 24
 
 
@@ -49,10 +50,13 @@ def new_session_id() -> str:
     return secrets.token_urlsafe(16)
 
 
-def chunk_count(total_size: int) -> int:
+def chunk_count(total_size: int, chunk_size: int = CHUNK_SIZE) -> int:
+    """Total chunks using the session's own chunk_size (legacy 4MB safe)."""
     if total_size <= 0:
         return 0
-    return math.ceil(total_size / CHUNK_SIZE)
+    if not chunk_size or chunk_size <= 0:
+        chunk_size = CHUNK_SIZE
+    return math.ceil(total_size / chunk_size)
 
 
 def partial_dir(data_dir: Path, event_id: str, session_id: str) -> Path:

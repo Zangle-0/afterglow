@@ -1,32 +1,11 @@
 # Copyright 2026 Zangle
 # SPDX-License-Identifier: Apache-2.0
-"""Publish pipeline: originals in, location-free variants out.
+"""Publish pipeline (T6 F-2/F-3/I-7): metadata modes, large, live photos.
 
-For every accepted upload, process_upload produces three published
-renditions under data/events/<event_id>/published/<upload_id>/:
-
-- publish: the cleaned original at full size (image data copied,
-  never re-encoded; PNG stays PNG, JPEG and HEIC become JPEG)
-- medium: long edge 1280, JPEG quality 80
-- thumb:  long edge 480, JPEG quality 80
-
-Cleaning is the vendored Fussel privacy package (fussel_privacy):
-every published byte is rebuilt from an allow-list, so GPS and
-other location data cannot pass. There is no switch to keep
-location data. HEIC originals are refused by the cleaner by
-design, so they are decoded to JPEG first and then cleaned; the
-HEIC file itself is never published.
-
-Incremental rule: if the original's sha256 and PIPELINE_VERSION
-match the stored record and all variants are present, processing
-is skipped. Replacing a file's contents changes its hash and
-forces a refresh. Deleting an upload removes its variants at
-once; sweep_event reconciles the published tree with the database
-(orphans out, missing variants regenerated) at startup and after
-each pipeline run.
-
-Originals are never served over HTTP. Variants are served only
-through the authenticated media route in afterglow.main.
+Photo variants: publish (cleaned original/full-size), large (2048 q82),
+medium (1280 q80), thumb (480 q80).  Live photos add a video preview and
+keep their static image variants.  Video previews use the 720p fit-box;
+live dynamic previews follow the same rules.  PIPELINE_VERSION 2.
 """
 
 from __future__ import annotations
@@ -35,7 +14,9 @@ import hashlib
 import io
 import logging
 import os
+import re
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -44,6 +25,7 @@ from pillow_heif import register_heif_opener
 from fussel_privacy import TEMPORARY_SUFFIX, remove_location
 
 from . import db as db_module
+from . import metadata as meta
 from . import video as video_module
 from .db import Database
 from .uploads import detect_kind
@@ -52,19 +34,22 @@ register_heif_opener()
 
 log = logging.getLogger("afterglow.pipeline")
 
-PIPELINE_VERSION = 1
+PIPELINE_VERSION = 2
 
-PHOTO_VARIANT_KINDS = ("publish", "medium", "thumb")
+PHOTO_VARIANT_KINDS = ("publish", "large", "medium", "thumb")
+LIVE_VARIANT_KINDS = PHOTO_VARIANT_KINDS + ("preview",)
 VIDEO_VARIANT_KINDS = ("preview", "poster", "poster_thumb")
-VARIANT_KINDS = PHOTO_VARIANT_KINDS + VIDEO_VARIANT_KINDS
+VARIANT_KINDS = tuple(
+    dict.fromkeys(PHOTO_VARIANT_KINDS + LIVE_VARIANT_KINDS + VIDEO_VARIANT_KINDS)
+)
+LARGE_MAX_EDGE = 2048
+LARGE_JPEG_QUALITY = 82
 MEDIUM_MAX_EDGE = 1280
 THUMB_MAX_EDGE = 480
 VARIANT_JPEG_QUALITY = 80
 HEIC_JPEG_QUALITY = 92
+LIVE_PAIR_WINDOW_SECONDS = 600
 
-
-# Contract v1.2 failure_code enum stored in tasks.last_error and
-# returned to the host instead of raw exception text.
 FAILURE_CODES = frozenset(
     {
         "image_decode_failed",
@@ -79,12 +64,14 @@ FAILURE_CODES = frozenset(
 
 
 def expected_variant_kinds(kind: str) -> tuple[str, ...]:
-    return VIDEO_VARIANT_KINDS if kind == "video" else PHOTO_VARIANT_KINDS
+    if kind == "video":
+        return VIDEO_VARIANT_KINDS
+    if kind == "live":
+        return LIVE_VARIANT_KINDS
+    return PHOTO_VARIANT_KINDS
 
 
 class PublishFailed(Exception):
-    """The original cannot be published safely; mark publish_failed."""
-
     def __init__(self, message: str, code: str = "image_processing_failed"):
         super().__init__(message)
         self.code = code
@@ -94,8 +81,8 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _published_dir(data_dir: Path, event_id: str, upload_id: int) -> Path:
-    return data_dir / "events" / event_id / "published" / str(upload_id)
+def _published_dir(upload_dir: Path, event_id: str, upload_id: int) -> Path:
+    return upload_dir / "events" / event_id / "published" / str(upload_id)
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -110,12 +97,11 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 
 def _write_renditions(
-    data_dir: Path,
+    upload_dir: Path,
     upload: dict,
     renditions: dict[str, tuple[str, bytes, int, int]],
 ) -> list[tuple[str, str, str, int | None, int | None, int]]:
-    """Write variant files atomically and return their DB rows."""
-    directory = _published_dir(data_dir, upload["event_id"], upload["id"])
+    directory = _published_dir(upload_dir, upload["event_id"], upload["id"])
     variants = []
     for variant_kind, (name, payload, width, height) in renditions.items():
         path = directory / name
@@ -123,7 +109,7 @@ def _write_renditions(
         variants.append(
             (
                 variant_kind,
-                path.relative_to(data_dir).as_posix(),
+                path.relative_to(upload_dir).as_posix(),
                 _sha256(payload),
                 width,
                 height,
@@ -134,22 +120,28 @@ def _write_renditions(
 
 
 def _extract_taken_at(image: Image.Image) -> str | None:
-    """EXIF capture time as ISO text, read before cleaning."""
     try:
         exif = image.getexif()
         raw = None
         try:
-            raw = exif.get_ifd(0x8769).get(36867)  # DateTimeOriginal
+            raw = exif.get_ifd(0x8769).get(36867)
         except Exception:
             raw = None
         if not raw:
-            raw = exif.get(306)  # DateTime
+            raw = exif.get(306)
         if not raw:
             return None
         text = str(raw).strip()
-        # EXIF writes "YYYY:MM:DD HH:MM:SS"; store ISO when parseable.
         if len(text) >= 19 and text[4] == ":" and text[7] == ":":
-            return text[:4] + "-" + text[5:7] + "-" + text[8:10] + "T" + text[11:19]
+            return (
+                text[:4]
+                + "-"
+                + text[5:7]
+                + "-"
+                + text[8:10]
+                + "T"
+                + text[11:19]
+            )
         return text or None
     except Exception:
         return None
@@ -161,24 +153,138 @@ def _open_image(data: bytes) -> Image.Image:
     return image
 
 
-def _clean_original(data: bytes, kind: str) -> bytes:
-    """Return location-free publish bytes, or raise PublishFailed."""
+def _image_exif_info(data: bytes, kind: str, image: Image.Image) -> tuple[bytes | None, bytes | None, bytes | None]:
+    exif = None
+    xmp = None
+    icc = image.info.get("icc_profile")
+    if kind == "jpeg":
+        exif = meta.extract_jpeg_exif(data)
+        xmp = meta.extract_jpeg_xmp(data)
+    elif kind == "png":
+        exif = meta.extract_png_exif(data)
+        xmp = meta.extract_png_xmp(data)
+    elif kind == "heic":
+        raw_exif = image.info.get("exif")
+        if not raw_exif:
+            try:
+                raw_exif = image.getexif().tobytes()
+            except Exception:
+                raw_exif = None
+        exif = raw_exif
+        raw_xmp = image.info.get("xmp")
+        if isinstance(raw_xmp, str):
+            raw_xmp = raw_xmp.encode("utf-8")
+        xmp = raw_xmp
+    return exif, xmp, icc
+
+
+def _preserve_original(data: bytes, kind: str) -> bytes:
+    """F-2 preserved publish bytes (only thumbnail IFD + MakerNote removed)."""
     if kind == "heic":
         try:
             image = _open_image(data)
+            exif, xmp, icc = _image_exif_info(data, kind, image)
+            transposed = ImageOps.exif_transpose(image).convert("RGB")
+            width, height = transposed.size
+            exif_block = (
+                meta.filter_tiff(
+                    exif,
+                    strict=False,
+                    width=width,
+                    height=height,
+                    force_orientation_one=True,
+                )
+                if exif
+                else None
+            )
+            buffer = io.BytesIO()
+            save_kwargs = {"quality": HEIC_JPEG_QUALITY}
+            if exif_block:
+                save_kwargs["exif"] = b"Exif\x00\x00" + exif_block
+            if icc:
+                save_kwargs["icc_profile"] = icc
+            transposed.save(buffer, "JPEG", **save_kwargs)
+            out = buffer.getvalue()
+            if xmp:
+                out = meta.splice_jpeg_xmp(out, xmp)
         except Exception as exc:
             raise PublishFailed(
                 f"HEIC decode failed: {exc}", "image_decode_failed"
             ) from exc
-        image = ImageOps.exif_transpose(image).convert("RGB")
-        buffer = io.BytesIO()
-        image.save(buffer, "JPEG", quality=HEIC_JPEG_QUALITY)
-        data = buffer.getvalue()
+    elif kind == "jpeg":
+        try:
+            out = meta.jpeg_exif_preserve(data, strict=False)
+        except Exception as exc:
+            raise PublishFailed(
+                f"metadata rebuild failed: {exc}", "image_processing_failed"
+            ) from exc
+    elif kind == "png":
+        try:
+            out = meta.png_exif_preserve(data, strict=False)
+        except Exception as exc:
+            raise PublishFailed(
+                f"metadata rebuild failed: {exc}", "image_processing_failed"
+            ) from exc
+    else:
+        out = remove_location(data)
+        if out is None:
+            raise PublishFailed(
+                "location cleaning refused this file", "image_processing_failed"
+            )
+    try:
+        _open_image(out)
+    except Exception as exc:
+        raise PublishFailed(
+            f"cleaned image does not decode: {exc}", "image_processing_failed"
+        ) from exc
+    return out
+
+
+def _clean_original(data: bytes, kind: str) -> bytes:
+    """Strict F-2 publish bytes: Fussel container clean + strict EXIF rebuild."""
+    if kind == "heic":
+        try:
+            image = _open_image(data)
+            exif, _xmp, icc = _image_exif_info(data, kind, image)
+            transposed = ImageOps.exif_transpose(image).convert("RGB")
+            width, height = transposed.size
+            strict_exif = (
+                meta.filter_tiff(
+                    exif,
+                    strict=True,
+                    width=width,
+                    height=height,
+                    force_orientation_one=True,
+                )
+                if exif
+                else None
+            )
+            buffer = io.BytesIO()
+            save_kwargs = {"quality": HEIC_JPEG_QUALITY}
+            if strict_exif:
+                save_kwargs["exif"] = b"Exif\x00\x00" + strict_exif
+            if icc:
+                save_kwargs["icc_profile"] = icc
+            transposed.save(buffer, "JPEG", **save_kwargs)
+            data = buffer.getvalue()
+        except Exception as exc:
+            raise PublishFailed(
+                f"HEIC decode failed: {exc}", "image_decode_failed"
+            ) from exc
     cleaned = remove_location(data)
     if cleaned is None:
         raise PublishFailed(
             "location cleaning refused this file", "image_processing_failed"
         )
+    try:
+        if kind == "jpeg" or kind == "heic":
+            cleaned = meta.jpeg_exif_strict(cleaned)
+        elif kind == "png":
+            cleaned = meta.png_exif_strict(cleaned)
+    except Exception as exc:
+        raise PublishFailed(
+            f"strict metadata rebuild failed: {exc}", "image_processing_failed"
+        ) from exc
     try:
         _open_image(cleaned)
     except Exception as exc:
@@ -188,21 +294,42 @@ def _clean_original(data: bytes, kind: str) -> bytes:
     return cleaned
 
 
-def _make_variant(cleaned: bytes, max_edge: int) -> tuple[bytes, int, int]:
+def _make_variant(
+    cleaned: bytes,
+    max_edge: int,
+    *,
+    jpeg_quality: int = VARIANT_JPEG_QUALITY,
+    exif_tiff: bytes | None = None,
+    icc: bytes | None = None,
+) -> tuple[bytes, int, int]:
     image = _open_image(cleaned)
     image = ImageOps.exif_transpose(image).convert("RGB")
     image.thumbnail((max_edge, max_edge), Image.LANCZOS)
     buffer = io.BytesIO()
-    image.save(buffer, "JPEG", quality=VARIANT_JPEG_QUALITY)
+    save_kwargs = {"quality": jpeg_quality}
+    if exif_tiff:
+        # Rebuild against the actual scaled dimensions with Orientation=1.
+        exif_block = meta.filter_tiff(
+            exif_tiff,
+            strict=False,
+            width=image.width,
+            height=image.height,
+            force_orientation_one=True,
+        )
+        if exif_block:
+            save_kwargs["exif"] = b"Exif\x00\x00" + exif_block
+    if icc:
+        save_kwargs["icc_profile"] = icc
+    image.save(buffer, "JPEG", **save_kwargs)
     return buffer.getvalue(), image.width, image.height
 
 
-def _variants_present(db: Database, data_dir: Path, upload: dict) -> bool:
+def _variants_present(db: Database, upload_dir: Path, upload: dict) -> bool:
     for kind in expected_variant_kinds(upload.get("kind", "photo")):
         variant = db.get_variant(upload["id"], kind)
         if variant is None:
             return False
-        path = data_dir / variant["path"]
+        path = upload_dir / variant["path"]
         if not path.is_file():
             return False
         if _sha256(path.read_bytes()) != variant["sha256"]:
@@ -210,9 +337,9 @@ def _variants_present(db: Database, data_dir: Path, upload: dict) -> bool:
     return True
 
 
-def _remove_variant_files(db: Database, data_dir: Path, upload: dict) -> int:
+def _remove_variant_files(db: Database, upload_dir: Path, upload: dict) -> int:
     removed = 0
-    directory = _published_dir(data_dir, upload["event_id"], upload["id"])
+    directory = _published_dir(upload_dir, upload["event_id"], upload["id"])
     if directory.is_dir():
         for path in sorted(directory.iterdir()):
             if path.is_file():
@@ -226,37 +353,355 @@ def _remove_variant_files(db: Database, data_dir: Path, upload: dict) -> int:
     return removed
 
 
+def _event_strip_metadata(db: Database, event_id: str) -> bool:
+    event = db.get_event(event_id)
+    return bool(event.get("strip_metadata", 1)) if event else True
+
+
+def _photo_renditions(
+    cleaned: bytes, strip_metadata: bool, original_exif: bytes | None, icc: bytes | None,
+    taken_at: str | None,
+):
+    publish_image = _open_image(cleaned)
+    display = ImageOps.exif_transpose(publish_image)
+    width, height = display.size
+    kind = detect_kind(cleaned[:16])
+    publish_name = "publish.png" if kind == "png" else "publish.jpg"
+    exif_for_variants = original_exif if not strip_metadata else None
+    large, lw, lh = _make_variant(
+        cleaned,
+        LARGE_MAX_EDGE,
+        jpeg_quality=LARGE_JPEG_QUALITY,
+        exif_tiff=exif_for_variants,
+        icc=icc if not strip_metadata else None,
+    )
+    medium, mw, mh = _make_variant(
+        cleaned,
+        MEDIUM_MAX_EDGE,
+        exif_tiff=exif_for_variants,
+        icc=icc if not strip_metadata else None,
+    )
+    thumb, tw, th = _make_variant(
+        cleaned,
+        THUMB_MAX_EDGE,
+        exif_tiff=exif_for_variants,
+        icc=icc if not strip_metadata else None,
+    )
+    return {
+        "publish": (publish_name, cleaned, width, height),
+        "large": ("large.jpg", large, lw, lh),
+        "medium": ("medium.jpg", medium, mw, mh),
+        "thumb": ("thumb.jpg", thumb, tw, th),
+    }, width, height, taken_at
+
+
+def _process_photo_bytes(
+    db: Database,
+    upload_dir: Path,
+    upload: dict,
+    data: bytes,
+    kind: str,
+    *,
+    strip_metadata: bool,
+    original_exif: bytes | None = None,
+    icc: bytes | None = None,
+    taken_at: str | None = None,
+) -> tuple[dict, int, int, str | None]:
+    """Return renditions, display width/height, taken_at for a static photo."""
+    probe = _open_image(data)
+    if taken_at is None:
+        taken_at = _extract_taken_at(probe)
+    if original_exif is None or icc is None:
+        exif, _xmp, image_icc = _image_exif_info(data, kind, probe)
+        if original_exif is None:
+            original_exif = exif
+        if icc is None:
+            icc = image_icc
+    cleaned = (
+        _clean_original(data, kind)
+        if strip_metadata
+        else _preserve_original(data, kind)
+    )
+    renditions, width, height, taken_at = _photo_renditions(
+        cleaned, strip_metadata, original_exif, icc, taken_at
+    )
+    return renditions, width, height, taken_at
+
+
+def _created_timestamp(value: str) -> float | None:
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc
+        ).timestamp()
+    except (TypeError, ValueError):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except Exception:
+            return None
+
+
+def _stem(filename: str) -> str:
+    return Path(filename).stem.casefold()
+
+
+def _find_partner(db: Database, upload: dict, *, want: str) -> dict | None:
+    current_ts = _created_timestamp(upload.get("created_at", ""))
+    if current_ts is None:
+        return None
+    stem = _stem(upload.get("original_filename", ""))
+    for candidate in db.list_uploads(upload["event_id"]):
+        if candidate["id"] == upload["id"]:
+            continue
+        if want == "photo":
+            if candidate.get("kind") not in ("photo",):
+                continue
+        else:
+            if candidate.get("kind") != "video":
+                continue
+        if candidate.get("status") in (
+            db_module.STATUS_DELETED,
+            db_module.STATUS_PUBLISH_FAILED,
+        ):
+            continue
+        if _stem(candidate.get("original_filename", "")) != stem:
+            continue
+        other_ts = _created_timestamp(candidate.get("created_at", ""))
+        if other_ts is None or abs(current_ts - other_ts) > LIVE_PAIR_WINDOW_SECONDS:
+            continue
+        return candidate
+    return None
+
+
+def _motion_regex(xmp: bytes | None) -> int | None:
+    if not xmp:
+        return None
+    text = xmp.decode("utf-8", "ignore")
+    if not re.search(r"GCamera:MotionPhoto\s*=\s*[\"']?1\b", text):
+        return None
+    match = re.search(
+        r"(?:GCamera:)?MicroVideoOffset\s*=\s*[\"']?(\d+)", text
+    )
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def extract_android_motion(data: bytes) -> bytes | None:
+    """Extract Android Motion Photo trailing MP4 if XMP marker + ftyp verify."""
+    if detect_kind(data[:16]) != "jpeg":
+        return None
+    offset = _motion_regex(meta.extract_jpeg_xmp(data))
+    if offset is None or offset <= 12 or offset >= len(data):
+        return None
+    candidate = data[len(data) - offset :]
+    if len(candidate) < 12 or candidate[4:8] != b"ftyp":
+        return None
+    return candidate
+
+
+def _write_motion_file(upload_dir: Path, upload: dict, payload: bytes, ext: str) -> str:
+    stored = Path(upload["stored_path"])
+    motion_rel = stored.with_name(stored.stem + "_motion" + ext)
+    _write_atomic(upload_dir / motion_rel, payload)
+    return motion_rel.as_posix()
+
+
+def _transcode_preview(src: Path, dst: Path, strip_metadata: bool) -> dict:
+    if strip_metadata:
+        return video_module.transcode_preview(src, dst)
+    return video_module.transcode_preview(src, dst, strip_metadata=False)
+
+
+def _process_live_bundle(
+    db: Database,
+    upload_dir: Path,
+    upload: dict,
+    *,
+    data: bytes,
+    kind: str,
+    motion_rel: str,
+    motion_bytes: bytes | None,
+    strip_metadata: bool,
+    taken_at: str | None = None,
+    original_exif: bytes | None = None,
+    icc: bytes | None = None,
+    sweep_after: bool = True,
+) -> dict:
+    upload_id = upload["id"]
+    movie_path = upload_dir / motion_rel
+    with tempfile.TemporaryDirectory(prefix="afterglow-live-") as tmp:
+        temp_dir = Path(tmp)
+        if motion_bytes is not None:
+            _write_atomic(movie_path, motion_bytes)
+        if not movie_path.is_file():
+            return _fail(
+                db,
+                upload_dir,
+                upload,
+                sha256=_sha256(data),
+                error="storage_unavailable",
+            )
+        try:
+            info = video_module.probe_video(movie_path)
+        except Exception as exc:
+            log.warning("live %s: video validation failed: %s", upload_id, exc)
+            return _fail(
+                db,
+                upload_dir,
+                upload,
+                sha256=_sha256(data),
+                error="validation_failed",
+            )
+        preview_tmp = temp_dir / "preview.mp4"
+        try:
+            _transcode_preview(movie_path, preview_tmp, strip_metadata)
+            preview_bytes = preview_tmp.read_bytes()
+            preview_info = video_module.probe_video(preview_tmp)
+            preview_width = int(preview_info["width"])
+            preview_height = int(preview_info["height"])
+        except Exception as exc:
+            log.warning("live %s: preview transcode failed: %s", upload_id, exc)
+            return _fail(
+                db,
+                upload_dir,
+                upload,
+                sha256=_sha256(data),
+                error="video_transcode_failed",
+            )
+    try:
+        renditions, width, height, taken_at = _process_photo_bytes(
+            db,
+            upload_dir,
+            upload,
+            data,
+            kind,
+            strip_metadata=strip_metadata,
+            original_exif=original_exif,
+            icc=icc,
+            taken_at=taken_at,
+        )
+    except PublishFailed as exc:
+        log.warning("live %s: static publish failed: %s", upload_id, exc)
+        return _fail(
+            db, upload_dir, upload, sha256=_sha256(data), error=exc.code
+        )
+    except Exception as exc:
+        log.warning("live %s: static publish failed: %s", upload_id, exc)
+        return _fail(
+            db,
+            upload_dir,
+            upload,
+            sha256=_sha256(data),
+            error="image_processing_failed",
+        )
+    renditions["preview"] = (
+        "preview.mp4",
+        preview_bytes,
+        preview_width,
+        preview_height,
+    )
+    current = db.get_upload(upload_id)
+    if current is None or current["status"] == db_module.STATUS_DELETED:
+        return {"status": db_module.STATUS_DELETED, "skipped": True}
+    try:
+        variants = _write_renditions(upload_dir, upload, renditions)
+    except Exception as exc:
+        log.warning("live %s: publish failed: %s", upload_id, exc)
+        return _fail(
+            db,
+            upload_dir,
+            upload,
+            sha256=_sha256(data),
+            error="storage_unavailable",
+        )
+    if not db.finalize_upload_pipeline(
+        upload_id,
+        sha256=_sha256(data),
+        status=db_module.STATUS_ACTIVE,
+        width=width,
+        height=height,
+        taken_at=taken_at,
+        pipeline_version=PIPELINE_VERSION,
+        variants=variants,
+        duration_s=info.get("duration_s"),
+        video_codec=info.get("video_codec"),
+        update_video_meta=True,
+        kind="live",
+        motion_path=motion_rel,
+    ):
+        _remove_variant_files(db, upload_dir, upload)
+        return {"status": db_module.STATUS_DELETED, "skipped": True}
+    log.info("live %s: published (%dx%d static + preview)", upload_id, width, height)
+    if sweep_after:
+        sweep_event(db, upload_dir, upload["event_id"])
+    return {"status": db_module.STATUS_ACTIVE, "skipped": False}
+
+
+def _merge_video_into_photo(
+    db: Database, upload_dir: Path, photo: dict, video: dict, *, sweep_after: bool
+) -> dict:
+    """MOV-first / photo-later pairing: photo row becomes live; video row gone."""
+    strip_metadata = _event_strip_metadata(db, photo["event_id"])
+    try:
+        photo_data = (upload_dir / photo["stored_path"]).read_bytes()
+    except OSError:
+        return _fail(
+            db, upload_dir, photo, sha256=None, error="storage_unavailable"
+        )
+    kind = detect_kind(photo_data[:16]) or "jpeg"
+    probe = _open_image(photo_data)
+    original_exif, _xmp, icc = _image_exif_info(photo_data, kind, probe)
+    taken_at = _extract_taken_at(probe)
+    # Remove the temporary video row/variants; keep the MOV original as motion source.
+    _remove_variant_files(db, upload_dir, video)
+    db.remove_upload_record(video["id"])
+    if photo.get("status") == db_module.STATUS_DELETED:
+        return {"status": db_module.STATUS_DELETED, "skipped": True}
+    return _process_live_bundle(
+        db,
+        upload_dir,
+        photo,
+        data=photo_data,
+        kind=kind,
+        motion_rel=video["stored_path"],
+        motion_bytes=None,
+        strip_metadata=strip_metadata,
+        taken_at=taken_at,
+        original_exif=original_exif,
+        icc=icc,
+        sweep_after=sweep_after,
+    )
+
+
 def process_upload(
     db: Database,
-    data_dir: Path,
+    upload_dir: Path,
     upload_id: int,
     *,
     force: bool = False,
     sweep_after: bool = True,
 ) -> dict:
-    """Run the publish pipeline for one upload.
-
-    Returns {"status": ..., "skipped": bool}. Never raises for a bad
-    original: failures land in status "publish_failed" with variant
-    files removed, so nothing unsafe stays published.
-    """
     upload = db.get_upload(upload_id)
     if upload is None:
         raise ValueError(f"unknown upload {upload_id}")
     if upload.get("kind") == "video":
         return _process_video(
-            db, data_dir, upload, force=force, sweep_after=sweep_after
+            db, upload_dir, upload, force=force, sweep_after=sweep_after
+        )
+    if upload.get("kind") == "live":
+        return _process_live_existing(
+            db, upload_dir, upload, force=force, sweep_after=sweep_after
         )
 
     if upload["status"] == db_module.STATUS_DELETED and not force:
         return {"status": upload["status"], "skipped": True}
 
-    original_path = data_dir / upload["stored_path"]
+    original_path = upload_dir / upload["stored_path"]
     try:
         data = original_path.read_bytes()
     except OSError as exc:
         log.warning("upload %s: original unreadable: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=None, error="storage_unavailable")
+        return _fail(db, upload_dir, upload, sha256=None, error="storage_unavailable")
 
     digest = _sha256(data)
     if (
@@ -264,51 +709,82 @@ def process_upload(
         and upload["status"] == db_module.STATUS_ACTIVE
         and upload.get("sha256") == digest
         and upload.get("pipeline_version") == PIPELINE_VERSION
-        and _variants_present(db, data_dir, upload)
+        and _variants_present(db, upload_dir, upload)
     ):
         return {"status": upload["status"], "skipped": True}
 
     kind = detect_kind(data[:16])
     if kind is None:
         log.warning("upload %s: unrecognised image type", upload_id)
-        return _fail(db, data_dir, upload, sha256=digest, error="validation_failed")
+        return _fail(db, upload_dir, upload, sha256=digest, error="validation_failed")
 
     try:
         probe = _open_image(data)
         taken_at = _extract_taken_at(probe)
+        original_exif, _xmp, icc = _image_exif_info(data, kind, probe)
     except Exception as exc:
         log.warning("upload %s: image decode failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest, error="image_decode_failed")
+        return _fail(db, upload_dir, upload, sha256=digest, error="image_decode_failed")
+
+    strip_metadata = _event_strip_metadata(db, upload["event_id"])
+
+    # F-3 Android Motion Photo: appended MP4 marked in JPEG XMP.
+    motion_bytes = extract_android_motion(data)
+    if motion_bytes is not None:
+        motion_rel = _write_motion_file(upload_dir, upload, motion_bytes, ".mp4")
+        return _process_live_bundle(
+            db,
+            upload_dir,
+            upload,
+            data=data,
+            kind=kind,
+            motion_rel=motion_rel,
+            motion_bytes=None,
+            strip_metadata=strip_metadata,
+            taken_at=taken_at,
+            original_exif=original_exif,
+            icc=icc,
+            sweep_after=sweep_after,
+        )
+
+    # F-3 iPhone pairing: photo arrives after an unpaired MOV.
+    video_partner = _find_partner(db, upload, want="video")
+    if video_partner is not None and (
+        upload_dir / video_partner["stored_path"]
+    ).is_file():
+        return _merge_video_into_photo(
+            db, upload_dir, upload, video_partner, sweep_after=sweep_after
+        )
 
     try:
-        cleaned = _clean_original(data, kind)
-        publish_image = _open_image(cleaned)
-        display = ImageOps.exif_transpose(publish_image)
-        width, height = display.width, display.height
-
-        publish_name = "publish.png" if kind == "png" else "publish.jpg"
-        renditions = {
-            "publish": (publish_name, cleaned, width, height),
-            "medium": ("medium.jpg", *_make_variant(cleaned, MEDIUM_MAX_EDGE)),
-            "thumb": ("thumb.jpg", *_make_variant(cleaned, THUMB_MAX_EDGE)),
-        }
+        renditions, width, height, taken_at = _process_photo_bytes(
+            db,
+            upload_dir,
+            upload,
+            data,
+            kind,
+            strip_metadata=strip_metadata,
+            original_exif=original_exif,
+            icc=icc,
+            taken_at=taken_at,
+        )
     except PublishFailed as exc:
         log.warning("upload %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest, error=exc.code)
-    except Exception as exc:  # decode/encode surprises must not publish
+        return _fail(db, upload_dir, upload, sha256=digest, error=exc.code)
+    except Exception as exc:
         log.warning("upload %s: publish failed: %s", upload_id, exc)
         return _fail(
-            db, data_dir, upload, sha256=digest, error="image_processing_failed"
+            db, upload_dir, upload, sha256=digest, error="image_processing_failed"
         )
 
     current = db.get_upload(upload_id)
     if current is None or current["status"] == db_module.STATUS_DELETED:
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     try:
-        variants = _write_renditions(data_dir, upload, renditions)
+        variants = _write_renditions(upload_dir, upload, renditions)
     except Exception as exc:
         log.warning("upload %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest, error="storage_unavailable")
+        return _fail(db, upload_dir, upload, sha256=digest, error="storage_unavailable")
 
     if not db.finalize_upload_pipeline(
         upload_id,
@@ -320,18 +796,71 @@ def process_upload(
         pipeline_version=PIPELINE_VERSION,
         variants=variants,
     ):
-        _remove_variant_files(db, data_dir, upload)
+        _remove_variant_files(db, upload_dir, upload)
         log.info("upload %s: discarded result after host delete", upload_id)
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     log.info("upload %s: published (%s, %dx%d)", upload_id, kind, width, height)
     if sweep_after:
-        sweep_event(db, data_dir, upload["event_id"])
+        sweep_event(db, upload_dir, upload["event_id"])
     return {"status": db_module.STATUS_ACTIVE, "skipped": False}
+
+
+def _process_live_existing(
+    db: Database,
+    upload_dir: Path,
+    upload: dict,
+    *,
+    force: bool = False,
+    sweep_after: bool = True,
+) -> dict:
+    upload_id = upload["id"]
+    if upload["status"] == db_module.STATUS_DELETED and not force:
+        return {"status": upload["status"], "skipped": True}
+    original_path = upload_dir / upload["stored_path"]
+    try:
+        data = original_path.read_bytes()
+    except OSError as exc:
+        log.warning("live %s: original unreadable: %s", upload_id, exc)
+        return _fail(db, upload_dir, upload, sha256=None, error="storage_unavailable")
+    digest = _sha256(data)
+    if (
+        not force
+        and upload["status"] == db_module.STATUS_ACTIVE
+        and upload.get("sha256") == digest
+        and upload.get("pipeline_version") == PIPELINE_VERSION
+        and _variants_present(db, upload_dir, upload)
+    ):
+        return {"status": upload["status"], "skipped": True}
+    kind = detect_kind(data[:16]) or "jpeg"
+    try:
+        probe = _open_image(data)
+        taken_at = _extract_taken_at(probe)
+        original_exif, _xmp, icc = _image_exif_info(data, kind, probe)
+    except Exception as exc:
+        log.warning("live %s: image decode failed: %s", upload_id, exc)
+        return _fail(db, upload_dir, upload, sha256=digest, error="image_decode_failed")
+    motion_rel = upload.get("motion_path")
+    if not motion_rel:
+        return _fail(db, upload_dir, upload, sha256=digest, error="storage_unavailable")
+    return _process_live_bundle(
+        db,
+        upload_dir,
+        upload,
+        data=data,
+        kind=kind,
+        motion_rel=motion_rel,
+        motion_bytes=None,
+        strip_metadata=_event_strip_metadata(db, upload["event_id"]),
+        taken_at=taken_at,
+        original_exif=original_exif,
+        icc=icc,
+        sweep_after=sweep_after,
+    )
 
 
 def _process_video(
     db: Database,
-    data_dir: Path,
+    upload_dir: Path,
     upload: dict,
     *,
     force: bool = False,
@@ -341,12 +870,19 @@ def _process_video(
     if upload["status"] == db_module.STATUS_DELETED and not force:
         return {"status": upload["status"], "skipped": True}
 
-    original_path = data_dir / upload["stored_path"]
+    # F-3 iPhone pairing: MOV first, then a matching photo already/also uploaded.
+    photo_partner = _find_partner(db, upload, want="photo")
+    if photo_partner is not None:
+        return _merge_video_into_photo(
+            db, upload_dir, photo_partner, upload, sweep_after=sweep_after
+        )
+
+    original_path = upload_dir / upload["stored_path"]
     try:
         data = original_path.read_bytes()
     except OSError as exc:
         log.warning("video %s: original unreadable: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=None, error="storage_unavailable")
+        return _fail(db, upload_dir, upload, sha256=None, error="storage_unavailable")
 
     digest = _sha256(data)
     if (
@@ -354,9 +890,10 @@ def _process_video(
         and upload["status"] == db_module.STATUS_ACTIVE
         and upload.get("sha256") == digest
         and upload.get("pipeline_version") == PIPELINE_VERSION
-        and _variants_present(db, data_dir, upload)
+        and _variants_present(db, upload_dir, upload)
     ):
         return {"status": upload["status"], "skipped": True}
+    strip_metadata = _event_strip_metadata(db, upload["event_id"])
 
     with tempfile.TemporaryDirectory(prefix="afterglow-video-") as tmp:
         temp_dir = Path(tmp)
@@ -366,9 +903,9 @@ def _process_video(
             info = video_module.probe_video(original_path)
         except Exception as exc:
             log.warning("video %s: validation failed: %s", upload_id, exc)
-            return _fail(db, data_dir, upload, sha256=digest, error="validation_failed")
+            return _fail(db, upload_dir, upload, sha256=digest, error="validation_failed")
         try:
-            video_module.transcode_preview(original_path, preview_tmp)
+            _transcode_preview(original_path, preview_tmp, strip_metadata)
             preview_bytes = preview_tmp.read_bytes()
             preview_info = video_module.probe_video(preview_tmp)
             preview_width = int(preview_info["width"])
@@ -376,15 +913,18 @@ def _process_video(
         except Exception as exc:
             log.warning("video %s: transcode failed: %s", upload_id, exc)
             return _fail(
-                db, data_dir, upload, sha256=digest, error="video_transcode_failed"
+                db, upload_dir, upload, sha256=digest, error="video_transcode_failed"
             )
         try:
             video_module.extract_poster(preview_tmp, poster_tmp)
             poster_raw = poster_tmp.read_bytes()
-            cleaned_poster = _clean_original(poster_raw, "jpeg")
+            # Posters never carry EXIF/GPS regardless of the event setting.
+            cleaned_poster = remove_location(poster_raw)
+            if cleaned_poster is None:
+                raise PublishFailed("poster cleaning refused")
+            cleaned_poster = meta.jpeg_exif_strict(cleaned_poster)
             with Image.open(io.BytesIO(cleaned_poster)) as poster_image:
                 poster_width, poster_height = poster_image.size
-
             thumb_payload, thumb_width, thumb_height = _make_variant(
                 cleaned_poster, THUMB_MAX_EDGE
             )
@@ -411,17 +951,17 @@ def _process_video(
         except Exception as exc:
             log.warning("video %s: poster failed: %s", upload_id, exc)
             return _fail(
-                db, data_dir, upload, sha256=digest, error="video_poster_failed"
+                db, upload_dir, upload, sha256=digest, error="video_poster_failed"
             )
 
     current = db.get_upload(upload_id)
     if current is None or current["status"] == db_module.STATUS_DELETED:
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     try:
-        variants = _write_renditions(data_dir, upload, renditions)
+        variants = _write_renditions(upload_dir, upload, renditions)
     except Exception as exc:
         log.warning("video %s: publish failed: %s", upload_id, exc)
-        return _fail(db, data_dir, upload, sha256=digest, error="storage_unavailable")
+        return _fail(db, upload_dir, upload, sha256=digest, error="storage_unavailable")
 
     if not db.finalize_upload_pipeline(
         upload_id,
@@ -436,7 +976,7 @@ def _process_video(
         video_codec=info.get("video_codec"),
         update_video_meta=True,
     ):
-        _remove_variant_files(db, data_dir, upload)
+        _remove_variant_files(db, upload_dir, upload)
         log.info("video %s: discarded result after host delete", upload_id)
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     log.info(
@@ -447,20 +987,20 @@ def _process_video(
         preview_height,
     )
     if sweep_after:
-        sweep_event(db, data_dir, upload["event_id"])
+        sweep_event(db, upload_dir, upload["event_id"])
     return {"status": db_module.STATUS_ACTIVE, "skipped": False}
 
 
 def _fail(
     db: Database,
-    data_dir: Path,
+    upload_dir: Path,
     upload: dict,
     *,
     sha256: str | None,
     error: str | None = None,
 ) -> dict:
     current = db.get_upload(upload["id"])
-    _remove_variant_files(db, data_dir, upload)
+    _remove_variant_files(db, upload_dir, upload)
     if current is not None and current["status"] == db_module.STATUS_DELETED:
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     updated = db.fail_upload_pipeline(
@@ -472,7 +1012,7 @@ def _fail(
         pipeline_version=upload.get("pipeline_version"),
     )
     if not updated:
-        _remove_variant_files(db, data_dir, upload)
+        _remove_variant_files(db, upload_dir, upload)
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     code = error if error in FAILURE_CODES else "unknown"
     return {
@@ -482,40 +1022,29 @@ def _fail(
     }
 
 
-def delete_upload(db: Database, data_dir: Path, upload_id: int) -> bool:
-    """Host-delete: variants go now, the original stays for restore."""
+def delete_upload(db: Database, upload_dir: Path, upload_id: int) -> bool:
     upload = db.get_upload(upload_id)
     if upload is None:
         return False
     db.set_upload_status(upload_id, db_module.STATUS_DELETED)
     db.cancel_queued_tasks(upload_id, "upload deleted")
-    removed = _remove_variant_files(db, data_dir, upload)
+    removed = _remove_variant_files(db, upload_dir, upload)
     log.info("upload %s: deleted, %d variant file(s) removed", upload_id, removed)
-    sweep_event(db, data_dir, upload["event_id"])
+    sweep_event(db, upload_dir, upload["event_id"])
     return True
 
 
-def restore_upload(db: Database, data_dir: Path, upload_id: int) -> dict | None:
-    """Undo a delete by re-running the pipeline from the original."""
+def restore_upload(db: Database, upload_dir: Path, upload_id: int) -> dict | None:
     upload = db.get_upload(upload_id)
     if upload is None:
         return None
     db.set_upload_status(upload_id, db_module.STATUS_ACTIVE)
-    return process_upload(db, data_dir, upload_id, force=True)
+    return process_upload(db, upload_dir, upload_id, force=True)
 
 
 def sweep_event(
-    db: Database, data_dir: Path, event_id: str, *, defer_video: bool = False
+    db: Database, upload_dir: Path, event_id: str, *, defer_video: bool = False
 ) -> dict:
-    """Reconcile one event's published tree with the database.
-
-    Files the database does not expect (orphans, temporary leftovers,
-    variants of deleted or failed uploads) are removed; active
-    uploads with missing or stale variants are regenerated. With
-    defer_video, missing video variants are queued instead of
-    transcoded synchronously (used on startup so large videos do not
-    block availability).
-    """
     removed = 0
     regenerated = 0
     uploads = db.list_uploads(event_id)
@@ -524,9 +1053,9 @@ def sweep_event(
         if upload["status"] != db_module.STATUS_ACTIVE:
             continue
         for variant in db.list_variants(upload["id"]):
-            expected.add((data_dir / variant["path"]).resolve())
+            expected.add((upload_dir / variant["path"]).resolve())
 
-    published_root = data_dir / "events" / event_id / "published"
+    published_root = upload_dir / "events" / event_id / "published"
     if published_root.is_dir():
         for path in sorted(published_root.rglob("*"), reverse=True):
             if path.is_file() and path.resolve() not in expected:
@@ -541,17 +1070,20 @@ def sweep_event(
     for upload in uploads:
         if upload["status"] != db_module.STATUS_ACTIVE:
             continue
-        if not _variants_present(db, data_dir, upload):
-            if defer_video and upload.get("kind") == "video":
+        if not _variants_present(db, upload_dir, upload):
+            if defer_video:
+                # Startup: queue missing large/backfill/video tasks instead of
+                # blocking availability (T6 I-7 and existing T2b behavior).
                 pending = any(
                     task["state"] in ("queued", "running")
                     for task in db.list_tasks(upload["id"])
                 )
                 if not pending:
-                    db.create_task(upload["id"], "video_pipeline")
+                    task_kind = upload.get("kind", "photo")
+                    db.create_task(upload["id"], f"{task_kind}_pipeline")
                 continue
             result = process_upload(
-                db, data_dir, upload["id"], force=True, sweep_after=False
+                db, upload_dir, upload["id"], force=True, sweep_after=False
             )
             if result["status"] == db_module.STATUS_ACTIVE:
                 regenerated += 1
@@ -566,12 +1098,12 @@ def sweep_event(
 
 
 def sweep_all(
-    db: Database, data_dir: Path, *, defer_video: bool = False
+    db: Database, upload_dir: Path, *, defer_video: bool = False
 ) -> None:
     for event in db.list_events():
         try:
             sweep_event(
-                db, data_dir, event["id"], defer_video=defer_video
+                db, upload_dir, event["id"], defer_video=defer_video
             )
         except Exception:
             log.exception("startup sweep failed for event %s", event["id"])
