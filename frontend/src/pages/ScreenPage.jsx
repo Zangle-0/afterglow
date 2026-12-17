@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   guestGetAllGallery,
+  guestGetAllMessages,
   guestGetEvent,
   guestGetGallerySince,
+  guestGetMessagesSince,
 } from "../api.js";
 import Brand from "../components/Brand.jsx";
 import QrCode from "../components/QrCode.jsx";
@@ -28,6 +30,41 @@ import {
 
 const PHOTO_MS = 6000;
 const VIDEO_MAX_MS = 30000;
+const MESSAGE_MS = 6000;
+
+function sortUploads(rows) {
+  return [...rows].sort(
+    (a, b) =>
+      Number(Boolean(b.featured)) - Number(Boolean(a.featured)) ||
+      b.id - a.id
+  );
+}
+
+function slideKey(descriptor) {
+  if (!descriptor) return null;
+  return descriptor.kind === "message"
+    ? `m-${descriptor.message.id}`
+    : `u-${descriptor.upload.id}`;
+}
+
+function MessageCard({ message }) {
+  const author = message.author_label || "guest";
+  return (
+    <div className="screen-message-wrap">
+      <article className="screen-message-card">
+        <span className="screen-message-label">留言</span>
+        <p className="screen-message-body">{message.body}</p>
+        <div className="screen-message-author">
+          <span className="ava" style={{ background: avatarColor(author) }}>
+            {initials(author)}
+          </span>
+          <b>{author}</b>
+          <span>{formatShortTime(message.created_at, true)}</span>
+        </div>
+      </article>
+    </div>
+  );
+}
 
 export default function ScreenPage({ eventId }) {
   const { navigate } = useRouter();
@@ -45,11 +82,18 @@ export default function ScreenPage({ eventId }) {
 
   const mountedRef = useRef(true);
   const uploadsRef = useRef([]);
-  const currentUploadRef = useRef(null);
+  const messagesRef = useRef([]);
+  const currentRef = useRef(null);
   const priorityRef = useRef([]);
   const seenIdsRef = useRef(new Set());
+  const seenMessageIdsRef = useRef(new Set());
   const maxIdRef = useRef(0);
+  const maxMessageIdRef = useRef(0);
+  const uploadsSinceMessageRef = useRef(0);
+  const lastUploadIdRef = useRef(null);
+  const messageCycleRef = useRef(0);
   const pollingRef = useRef(false);
+  const messagesPollingRef = useRef(false);
   const playingRef = useRef(true);
   const slideSeqRef = useRef(0);
   const videoRef = useRef(null);
@@ -69,17 +113,17 @@ export default function ScreenPage({ eventId }) {
     playingRef.current = playing;
   }, [playing]);
 
-  const showSlide = useCallback((upload, isNew = false) => {
-    const oldUpload = currentUploadRef.current;
-    currentUploadRef.current = upload || null;
+  const showSlide = useCallback((descriptor, isNew = false) => {
+    const old = currentRef.current;
+    currentRef.current = descriptor || null;
     slideSeqRef.current += 1;
     const seq = slideSeqRef.current;
     if (prevTimerRef.current) {
       clearTimeout(prevTimerRef.current);
       prevTimerRef.current = null;
     }
-    if (oldUpload && upload && oldUpload.id !== upload.id) {
-      setPrevious(oldUpload);
+    if (old && descriptor && slideKey(old) !== slideKey(descriptor)) {
+      setPrevious(old);
       prevTimerRef.current = setTimeout(() => {
         if (mountedRef.current) setPrevious(null);
         prevTimerRef.current = null;
@@ -87,9 +131,11 @@ export default function ScreenPage({ eventId }) {
     } else {
       setPrevious(null);
     }
-    setCurrent(upload ? { upload, isNew, seq } : null);
+    setCurrent(
+      descriptor ? { ...descriptor, isNew, seq } : null
+    );
     if (newTagTimerRef.current) clearTimeout(newTagTimerRef.current);
-    if (upload && isNew) {
+    if (descriptor && isNew) {
       setShowNewTag(true);
       newTagTimerRef.current = setTimeout(() => {
         if (mountedRef.current) setShowNewTag(false);
@@ -101,16 +147,36 @@ export default function ScreenPage({ eventId }) {
 
   const advance = useCallback(() => {
     const list = uploadsRef.current;
+    if (!list.length) {
+      showSlide(null, false);
+      return;
+    }
     let next = null;
     let isNew = false;
     if (priorityRef.current.length) {
       next = priorityRef.current.shift();
       isNew = true;
     }
-    if (!next && list.length) {
-      const currentId = currentUploadRef.current && currentUploadRef.current.id;
-      const index = list.findIndex((item) => item.id === currentId);
-      next = index === -1 ? list[0] : list[(index + 1) % list.length];
+    if (!next) {
+      const messages = messagesRef.current;
+      if (messages.length && uploadsSinceMessageRef.current >= 3) {
+        const index = messageCycleRef.current % messages.length;
+        next = { kind: "message", message: messages[index] };
+        messageCycleRef.current += 1;
+      } else {
+        const lastId = lastUploadIdRef.current;
+        const index =
+          lastId == null ? -1 : list.findIndex((item) => item.id === lastId);
+        const nextUpload =
+          index === -1 ? list[0] : list[(index + 1) % list.length];
+        next = { kind: "upload", upload: nextUpload };
+      }
+    }
+    if (next.kind === "upload") {
+      lastUploadIdRef.current = next.upload.id;
+      uploadsSinceMessageRef.current += 1;
+    } else {
+      uploadsSinceMessageRef.current = 0;
     }
     showSlide(next, isNew);
   }, [showSlide]);
@@ -119,10 +185,16 @@ export default function ScreenPage({ eventId }) {
     (delta) => {
       const list = uploadsRef.current;
       if (!list.length) return;
-      const currentId = currentUploadRef.current && currentUploadRef.current.id;
+      const currentId =
+        currentRef.current && currentRef.current.kind === "upload"
+          ? currentRef.current.upload.id
+          : lastUploadIdRef.current;
       const index = list.findIndex((item) => item.id === currentId);
-      const nextIndex = index === -1 ? 0 : (index + delta + list.length) % list.length;
-      showSlide(list[nextIndex], false);
+      const nextIndex =
+        index === -1 ? 0 : (index + delta + list.length) % list.length;
+      const nextUpload = list[nextIndex];
+      lastUploadIdRef.current = nextUpload.id;
+      showSlide({ kind: "upload", upload: nextUpload }, false);
     },
     [showSlide]
   );
@@ -138,18 +210,35 @@ export default function ScreenPage({ eventId }) {
         setLoadState("locked");
         return;
       }
-      const rows = await guestGetAllGallery(eventId);
+      const [rows, messageRows] = await Promise.all([
+        guestGetAllGallery(eventId),
+        guestGetAllMessages(eventId).catch(() => []),
+      ]);
       if (!mountedRef.current) return;
-      const sorted = [...rows].sort((a, b) => b.id - a.id);
+      const sorted = sortUploads(rows);
+      const sortedMessages = [...messageRows].sort((a, b) => b.id - a.id);
       seenIdsRef.current = new Set(sorted.map((row) => row.id));
+      seenMessageIdsRef.current = new Set(sortedMessages.map((row) => row.id));
       uploadsRef.current = sorted;
+      messagesRef.current = sortedMessages;
       setUploads(sorted);
       maxIdRef.current = sorted.reduce((max, row) => Math.max(max, row.id), 0);
+      maxMessageIdRef.current = sortedMessages.reduce(
+        (max, row) => Math.max(max, row.id),
+        0
+      );
       priorityRef.current = [];
+      uploadsSinceMessageRef.current = 0;
+      lastUploadIdRef.current = null;
+      messageCycleRef.current = 0;
       setPrevious(null);
-      if (sorted.length) showSlide(sorted[0], false);
-      else {
-        currentUploadRef.current = null;
+      if (sorted.length) {
+        const first = { kind: "upload", upload: sorted[0] };
+        lastUploadIdRef.current = sorted[0].id;
+        uploadsSinceMessageRef.current = 1;
+        showSlide(first, false);
+      } else {
+        currentRef.current = null;
         setCurrent(null);
       }
       setLoadState("ready");
@@ -185,17 +274,18 @@ export default function ScreenPage({ eventId }) {
             maxIdRef.current,
             ...fresh.map((row) => row.id)
           );
-          const merged = [...fresh, ...uploadsRef.current].sort(
-            (a, b) => b.id - a.id
-          );
+          const merged = sortUploads([...fresh, ...uploadsRef.current]);
           uploadsRef.current = merged;
           setUploads(merged);
-          // Newest first so the freshest photos are shown right away.
-          priorityRef.current.push(...[...fresh].sort((a, b) => b.id - a.id));
+          priorityRef.current.push(
+            ...[...fresh]
+              .sort((a, b) => b.id - a.id)
+              .map((upload) => ({ kind: "upload", upload }))
+          );
           if (priorityRef.current.length > 200) {
             priorityRef.current = priorityRef.current.slice(-200);
           }
-          if (!currentUploadRef.current && playingRef.current) advance();
+          if (!currentRef.current && playingRef.current) advance();
         }
         setOffline(false);
       } catch {
@@ -212,12 +302,66 @@ export default function ScreenPage({ eventId }) {
     };
   }, [loadState, eventId, advance]);
 
-  // Photo 6s / video up to 30s. Only the current media element exists,
-  // so memory does not grow across slideshow rounds.
+  // Poll new guestbook messages via since increments; they queue as cards.
   useEffect(() => {
-    if (!current || !current.upload || !playing) return undefined;
-    const upload = current.upload;
-    const duration = upload.kind === "video" ? VIDEO_MAX_MS : PHOTO_MS;
+    if (loadState !== "ready") return undefined;
+    async function pollMessages() {
+      if (document.visibilityState !== "visible" || messagesPollingRef.current) {
+        return;
+      }
+      messagesPollingRef.current = true;
+      try {
+        const rows = await guestGetMessagesSince(
+          eventId,
+          maxMessageIdRef.current
+        );
+        if (!mountedRef.current) return;
+        const fresh = rows
+          .filter((row) => !seenMessageIdsRef.current.has(row.id))
+          .sort((a, b) => a.id - b.id);
+        if (fresh.length) {
+          for (const row of fresh) seenMessageIdsRef.current.add(row.id);
+          maxMessageIdRef.current = Math.max(
+            maxMessageIdRef.current,
+            ...fresh.map((row) => row.id)
+          );
+          messagesRef.current = [...fresh, ...messagesRef.current].sort(
+            (a, b) => b.id - a.id
+          );
+          priorityRef.current.push(
+            ...[...fresh]
+              .sort((a, b) => b.id - a.id)
+              .map((message) => ({ kind: "message", message }))
+          );
+          if (priorityRef.current.length > 200) {
+            priorityRef.current = priorityRef.current.slice(-200);
+          }
+          if (!currentRef.current && playingRef.current) advance();
+        }
+        setOffline(false);
+      } catch {
+        if (mountedRef.current) setOffline(true);
+      } finally {
+        messagesPollingRef.current = false;
+      }
+    }
+    const timer = setInterval(pollMessages, 3000);
+    window.addEventListener("online", pollMessages);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", pollMessages);
+    };
+  }, [loadState, eventId, advance]);
+
+  // Photo/message 6s; video up to 30s (or onEnded).
+  useEffect(() => {
+    if (!current || !playing) return undefined;
+    const duration =
+      current.kind === "message"
+        ? MESSAGE_MS
+        : current.upload.kind === "video"
+          ? VIDEO_MAX_MS
+          : PHOTO_MS;
     const timer = setTimeout(() => {
       if (mountedRef.current) advance();
     }, duration);
@@ -231,8 +375,6 @@ export default function ScreenPage({ eventId }) {
       const attempt = video.play();
       if (attempt && typeof attempt.catch === "function") {
         attempt.catch(() => {
-          // Some browsers block unmuted autoplay until a user gesture;
-          // fall back to muted playback so the wall keeps moving.
           if (mountedRef.current) {
             video.muted = true;
             const again = video.play();
@@ -253,7 +395,7 @@ export default function ScreenPage({ eventId }) {
         await document.documentElement.requestFullscreen();
       }
     } catch {
-      // Fullscreen may be refused (iframe / browser policy); F11 still works.
+      // Fullscreen may be refused; F11 still works.
     }
   }, []);
 
@@ -372,13 +514,16 @@ export default function ScreenPage({ eventId }) {
     guestUrls.lan || `${window.location.origin}/e/${encodeURIComponent(eventId)}`;
   const publicUrl = guestUrls.public || "";
 
-  const hasSlide = Boolean(current && current.upload);
-  const upload = hasSlide ? current.upload : null;
-  const uploader = upload ? upload.uploader_label || "guest" : "";
-  const isVideo = upload && upload.kind === "video";
-  const preview = upload ? mediaFor(upload, "preview") : null;
-  const poster = upload ? mediaFor(upload, "poster") || mediaFor(upload, "poster_thumb") : null;
-  const photoUrl = upload ? screenImageUrl(upload) : null;
+  const hasSlide = Boolean(current);
+  const currentUpload =
+    current && current.kind === "upload" ? current.upload : null;
+  const uploader = currentUpload ? currentUpload.uploader_label || "guest" : "";
+  const isVideo = currentUpload && currentUpload.kind === "video";
+  const preview = currentUpload ? mediaFor(currentUpload, "preview") : null;
+  const poster = currentUpload
+    ? mediaFor(currentUpload, "poster") || mediaFor(currentUpload, "poster_thumb")
+    : null;
+  const photoUrl = currentUpload ? screenImageUrl(currentUpload) : null;
 
   return (
     <div
@@ -398,30 +543,46 @@ export default function ScreenPage({ eventId }) {
     >
       <div className="screen-stage">
         {!hasSlide ? <div className="screen-waiting-bg" aria-hidden="true" /> : null}
-        {previous && upload && previous.id !== upload.id ? (
-          <div className="screen-slide prev" key={`prev-${previous.id}`}>
-            {previous.kind === "video"
-              ? mediaFor(previous, "poster") && (
-                  <img
-                    className="screen-media"
-                    src={mediaFor(previous, "poster")}
-                    alt=""
-                  />
-                )
-              : screenImageUrl(previous) && (
-                  <img
-                    className="screen-media"
-                    src={screenImageUrl(previous)}
-                    alt=""
-                  />
-                )}
+        {previous && current && slideKey(previous) !== slideKey(current) ? (
+          <div
+            className={`screen-slide prev ${
+              previous.kind === "message" ? "message-slide" : ""
+            }`}
+            key={`prev-${slideKey(previous)}`}
+          >
+            {previous.kind === "message" ? (
+              <MessageCard message={previous.message} />
+            ) : previous.upload.kind === "video" ? (
+              mediaFor(previous.upload, "poster") && (
+                <img
+                  className="screen-media"
+                  src={mediaFor(previous.upload, "poster")}
+                  alt=""
+                />
+              )
+            ) : (
+              screenImageUrl(previous.upload) && (
+                <img
+                  className="screen-media"
+                  src={screenImageUrl(previous.upload)}
+                  alt=""
+                />
+              )
+            )}
           </div>
         ) : null}
         {hasSlide ? (
-          <div className="screen-slide current" key={`cur-${current.seq}`}>
-            {isVideo && preview ? (
+          <div
+            className={`screen-slide current ${
+              current.kind === "message" ? "message-slide" : ""
+            }`}
+            key={`cur-${current.seq}`}
+          >
+            {current.kind === "message" ? (
+              <MessageCard message={current.message} />
+            ) : isVideo && preview ? (
               <video
-                key={`video-${upload.id}-${current.seq}`}
+                key={`video-${currentUpload.id}-${current.seq}`}
                 ref={videoRef}
                 className="screen-media screen-video"
                 src={preview}
@@ -433,7 +594,7 @@ export default function ScreenPage({ eventId }) {
               />
             ) : isVideo && poster ? (
               <img
-                key={`poster-${upload.id}-${current.seq}`}
+                key={`poster-${currentUpload.id}-${current.seq}`}
                 className="screen-media kb"
                 src={poster}
                 alt=""
@@ -441,7 +602,7 @@ export default function ScreenPage({ eventId }) {
               />
             ) : photoUrl ? (
               <img
-                key={`photo-${upload.id}-${current.seq}`}
+                key={`photo-${currentUpload.id}-${current.seq}`}
                 className="screen-media kb"
                 src={photoUrl}
                 alt=""
@@ -504,21 +665,25 @@ export default function ScreenPage({ eventId }) {
         </div>
       )}
 
-      {hasSlide ? (
+      {current && current.kind === "upload" ? (
         <div className={`screen-caption ${uiHidden ? "hidden" : ""}`}>
           <span className="ava" style={{ background: avatarColor(uploader) }}>
             {initials(uploader)}
           </span>
           <div className="cb">
             <b>{uploader}</b>
-            <span>{formatShortTime(displayTime(upload), true)} 上传</span>
+            <span>{formatShortTime(displayTime(currentUpload), true)} 上传</span>
           </div>
         </div>
       ) : null}
 
       {hasSlide && current.isNew && showNewTag ? (
         <div className={`newtag ${showNewTag ? "show" : ""}`}>
-          {isVideo ? "新视频上墙" : "新照片上墙"}
+          {current.kind === "message"
+            ? "新留言上墙"
+            : isVideo
+              ? "新视频上墙"
+              : "新照片上墙"}
         </div>
       ) : null}
 
@@ -529,47 +694,47 @@ export default function ScreenPage({ eventId }) {
       ) : null}
 
       {hasSlide ? (
-      <div
-        className={`screen-controls ${uiHidden ? "hidden" : ""}`}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <button
-          type="button"
-          className="ctl"
-          onClick={() => setPlaying((value) => !value)}
-          aria-label={playing ? "暂停轮播" : "继续轮播"}
+        <div
+          className={`screen-controls ${uiHidden ? "hidden" : ""}`}
+          onClick={(event) => event.stopPropagation()}
         >
-          {playing ? <IconPause width="16" height="16" /> : <IconPlay width="16" height="16" />}
-          {playing ? "暂停" : "继续"}
-        </button>
-        <button type="button" className="ctl" onClick={() => step(-1)} aria-label="上一张">
-          <IconPrev width="16" height="16" />
-          上一张
-        </button>
-        <button type="button" className="ctl" onClick={advance} aria-label="下一张">
-          <IconNext width="16" height="16" />
-          下一张
-        </button>
-        <button
-          type="button"
-          className="ctl"
-          onClick={() => setUiHidden(true)}
-          aria-label="隐藏界面"
-        >
-          <IconEyeOff width="16" height="16" />
-          隐藏界面
-        </button>
-        <button
-          type="button"
-          className="ctl"
-          onClick={toggleFullscreen}
-          aria-label={isFullscreen ? "退出全屏" : "全屏"}
-        >
-          <IconExpand width="16" height="16" />
-          {isFullscreen ? "退出全屏" : "全屏"}
-        </button>
-        <span className="screen-hint">空格 暂停 · 方向键 切换 · H 隐藏 · F 全屏</span>
-      </div>
+          <button
+            type="button"
+            className="ctl"
+            onClick={() => setPlaying((value) => !value)}
+            aria-label={playing ? "暂停轮播" : "继续轮播"}
+          >
+            {playing ? <IconPause width="16" height="16" /> : <IconPlay width="16" height="16" />}
+            {playing ? "暂停" : "继续"}
+          </button>
+          <button type="button" className="ctl" onClick={() => step(-1)} aria-label="上一张">
+            <IconPrev width="16" height="16" />
+            上一张
+          </button>
+          <button type="button" className="ctl" onClick={advance} aria-label="下一张">
+            <IconNext width="16" height="16" />
+            下一张
+          </button>
+          <button
+            type="button"
+            className="ctl"
+            onClick={() => setUiHidden(true)}
+            aria-label="隐藏界面"
+          >
+            <IconEyeOff width="16" height="16" />
+            隐藏界面
+          </button>
+          <button
+            type="button"
+            className="ctl"
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? "退出全屏" : "全屏"}
+          >
+            <IconExpand width="16" height="16" />
+            {isFullscreen ? "退出全屏" : "全屏"}
+          </button>
+          <span className="screen-hint">空格 暂停 · 方向键 切换 · H 隐藏 · F 全屏</span>
+        </div>
       ) : null}
     </div>
   );

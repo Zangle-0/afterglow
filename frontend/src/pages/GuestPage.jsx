@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   guestGetAllGallery,
+  guestGetAllMessages,
   guestGetEvent,
   guestGetGallerySince,
+  guestGetMessagesSince,
+  guestPostMessage,
   guestUnlock,
   healthz,
 } from "../api.js";
@@ -87,10 +90,26 @@ export default function GuestPage({ eventId }) {
   const [lightboxIndex, setLightboxIndex] = useState(null);
   const [health, setHealth] = useState(null);
   const [pendingLocateId, setPendingLocateId] = useState(null);
+  const [nickname, setNickname] = useState(() => {
+    try {
+      return window.localStorage.getItem("pa_nickname") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [onlyFeatured, setOnlyFeatured] = useState(false);
+  const [messages, setMessages] = useState([]);
+  const [messagesState, setMessagesState] = useState("idle");
+  const [messageBody, setMessageBody] = useState("");
+  const [postingMessage, setPostingMessage] = useState(false);
+  const [messageError, setMessageError] = useState("");
+  const [justPostedId, setJustPostedId] = useState(null);
 
   const mountedRef = useRef(true);
   const maxIdRef = useRef(0);
+  const maxMessageIdRef = useRef(0);
   const pollingRef = useRef(false);
+  const messagesPollingRef = useRef(false);
   const flashTimersRef = useRef(new Map());
   const pendingNewRef = useRef([]);
 
@@ -165,6 +184,30 @@ export default function GuestPage({ eventId }) {
     [eventId]
   );
 
+  const loadMessages = useCallback(async () => {
+    setMessagesState("loading");
+    setMessageError("");
+    try {
+      const rows = await guestGetAllMessages(eventId);
+      if (!mountedRef.current) return;
+      const sorted = [...rows].sort((a, b) => {
+        const ta = new Date(a.created_at).getTime() || 0;
+        const tb = new Date(b.created_at).getTime() || 0;
+        return tb - ta || b.id - a.id;
+      });
+      maxMessageIdRef.current = sorted.reduce(
+        (max, row) => Math.max(max, row.id),
+        maxMessageIdRef.current
+      );
+      setMessages(sorted);
+      setMessagesState("ready");
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setMessageError(errorMessage(err));
+      setMessagesState("ready");
+    }
+  }, [eventId]);
+
   const loadEvent = useCallback(async () => {
     setLoadState("loading");
     setLoadError("");
@@ -175,8 +218,10 @@ export default function GuestPage({ eventId }) {
       setLoadState("ready");
       if (data.unlocked || !data.requires_passcode) {
         loadGallery("all");
+        loadMessages();
       } else {
         setGalleryState("idle");
+        setMessagesState("idle");
       }
     } catch (err) {
       if (!mountedRef.current) return;
@@ -187,7 +232,7 @@ export default function GuestPage({ eventId }) {
         setLoadState("error");
       }
     }
-  }, [eventId, loadGallery]);
+  }, [eventId, loadGallery, loadMessages]);
 
   useEffect(() => {
     loadEvent();
@@ -335,7 +380,45 @@ export default function GuestPage({ eventId }) {
     }
   }, [eventId, filterUploader, appendGalleryRows, addPendingRows]);
 
+  const pollMessages = useCallback(async () => {
+    if (messagesPollingRef.current) return;
+    messagesPollingRef.current = true;
+    try {
+      const rows = await guestGetMessagesSince(
+        eventId,
+        maxMessageIdRef.current
+      );
+      if (!mountedRef.current) return;
+      if (rows.length) {
+        const sorted = [...rows].sort((a, b) => b.id - a.id);
+        maxMessageIdRef.current = Math.max(
+          maxMessageIdRef.current,
+          ...sorted.map((row) => row.id)
+        );
+        setMessages((previous) => {
+          const known = new Set(previous.map((row) => row.id));
+          const additions = sorted.filter((row) => !known.has(row.id));
+          if (!additions.length) return previous;
+          return [...additions, ...previous];
+        });
+        setInfo((previous) =>
+          previous
+            ? {
+                ...previous,
+                message_count: (previous.message_count || 0) + sorted.length,
+              }
+            : previous
+        );
+      }
+    } catch {
+      // Keep the current timeline; the next poll retries.
+    } finally {
+      messagesPollingRef.current = false;
+    }
+  }, [eventId]);
+
   const unlocked = Boolean(info && (info.unlocked || !info.requires_passcode));
+  const writable = Boolean(info && info.upload_open && !info.archived);
 
   useEffect(() => {
     if (!unlocked || galleryState !== "ready") return undefined;
@@ -344,6 +427,82 @@ export default function GuestPage({ eventId }) {
     }, 3000);
     return () => clearInterval(timer);
   }, [unlocked, galleryState, pollNew]);
+
+  useEffect(() => {
+    if (!unlocked || messagesState !== "ready") return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") pollMessages();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [unlocked, messagesState, pollMessages]);
+
+  // Keep uploaded-photo nickname and guestbook nickname in sync.
+  const updateNickname = useCallback((value) => {
+    setNickname(value);
+    try {
+      window.localStorage.setItem("pa_nickname", value.trim());
+    } catch {
+      // Ignore blocked storage.
+    }
+  }, []);
+
+  const handlePostMessage = async (event) => {
+    event.preventDefault();
+    const raw = messageBody;
+    if (!raw.trim()) {
+      setMessageError("留言不能为空");
+      return;
+    }
+    if (raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().length > 500) {
+      setMessageError("留言不能超过 500 字");
+      return;
+    }
+    setPostingMessage(true);
+    setMessageError("");
+    try {
+      const created = await guestPostMessage(eventId, {
+        nickname,
+        body: raw,
+      });
+      if (!mountedRef.current) return;
+      const createdTs = new Date(created.created_at).getTime() || 0;
+      maxMessageIdRef.current = Math.max(maxMessageIdRef.current, created.id);
+      setMessages((previous) => {
+        const known = new Set(previous.map((row) => row.id));
+        if (known.has(created.id)) return previous;
+        return [created, ...previous].sort((a, b) => {
+          const ta = new Date(a.created_at).getTime() || 0;
+          const tb = new Date(b.created_at).getTime() || 0;
+          return tb - ta || b.id - a.id;
+        });
+      });
+      setJustPostedId(created.id);
+      setTimeout(() => {
+        if (mountedRef.current) {
+          setJustPostedId((current) => (current === created.id ? null : current));
+        }
+      }, 4500);
+      setMessageBody("");
+      setInfo((previous) =>
+        previous
+          ? { ...previous, message_count: (previous.message_count || 0) + 1 }
+          : previous
+      );
+      showToast("留言已上墙");
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err && err.code === "event_closed") {
+        setMessageError("活动已结束");
+        refreshInfoQuietly();
+      } else if (err && err.code === "rate_limited") {
+        setMessageError(errorMessage(err));
+      } else {
+        setMessageError(errorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) setPostingMessage(false);
+    }
+  };
 
   const handleUnlock = async (event) => {
     event.preventDefault();
@@ -360,6 +519,7 @@ export default function GuestPage({ eventId }) {
       setInfo(data);
       setPasscode("");
       loadGallery("all");
+      loadMessages();
     } catch (err) {
       if (!mountedRef.current) return;
       if (err && err.status === 404) setUnlockError("活动不存在");
@@ -404,10 +564,48 @@ export default function GuestPage({ eventId }) {
   const filtered = useMemo(
     () =>
       gallery.filter(
-        (upload) => filterType === "all" || upload.kind === filterType
+        (upload) =>
+          (filterType === "all" || upload.kind === filterType) &&
+          (!onlyFeatured || upload.featured)
       ),
-    [gallery, filterType]
+    [gallery, filterType, onlyFeatured]
   );
+
+  const timeline = useMemo(() => {
+    const uploadItems = filtered.map((upload, index) => ({
+      kind: "upload",
+      key: `u-${upload.id}`,
+      upload,
+      lightboxIndex: index,
+      createdAt: upload.created_at,
+      orderId: upload.id,
+      featured: Boolean(upload.featured),
+    }));
+    const includeMessages = filterType === "all" && !onlyFeatured;
+    const messageItems = includeMessages
+      ? messages
+          .filter(
+            (message) =>
+              filterUploader === "all" ||
+              message.author_label === filterUploader
+          )
+          .map((message) => ({
+            kind: "message",
+            key: `m-${message.id}`,
+            message,
+            createdAt: message.created_at,
+            orderId: message.id,
+            featured: false,
+          }))
+      : [];
+    return [...uploadItems, ...messageItems].sort((a, b) => {
+      if (a.featured !== b.featured) return a.featured ? -1 : 1;
+      const ta = new Date(a.createdAt).getTime() || 0;
+      const tb = new Date(b.createdAt).getTime() || 0;
+      if (tb !== ta) return tb - ta;
+      return (b.orderId || 0) - (a.orderId || 0);
+    });
+  }, [filtered, messages, filterType, onlyFeatured, filterUploader]);
 
   const selectUploader = useCallback(
     (name) => {
@@ -542,22 +740,28 @@ export default function GuestPage({ eventId }) {
         <div className="hero-in">
           <span className={`live ${liveWarning ? "warning" : ""}`}>
             <i />
-            {!info.upload_open
-              ? "上传已截止 · 画廊仍可浏览"
-              : liveWarning
-                ? "实时更新暂时中断 · 正在重连…"
-                : "正在上墙 · 新照片实时出现"}
+            {info.archived
+              ? "活动已结束 · 仍可浏览"
+              : !info.upload_open
+                ? "上传已截止 · 画廊仍可浏览"
+                : liveWarning
+                  ? "实时更新暂时中断 · 正在重连…"
+                  : "正在上墙 · 新照片实时出现"}
           </span>
           <h1>{info.name}</h1>
           <p className="sub">
-            {info.upload_open
-              ? "现场的照片和视频都在这里，上传后立刻上墙"
-              : "感谢参与，今晚的照片和视频都在这里"}
+            {info.archived
+              ? "活动已归档，照片与留言仍可继续浏览"
+              : info.upload_open
+                ? "现场的照片和视频都在这里，上传后立刻上墙"
+                : "感谢参与，今晚的照片和视频都在这里"}
           </p>
           <div className="hero-cta">
-            <button type="button" className="btn btn-main" onClick={() => scrollToId("upload")}>
-              上传我的照片
-            </button>
+            {writable ? (
+              <button type="button" className="btn btn-main" onClick={() => scrollToId("upload")}>
+                上传我的照片
+              </button>
+            ) : null}
             <Link to={`/e/${eventId}/screen`} className="btn btn-ghost">
               看大屏轮播
             </Link>
@@ -575,6 +779,12 @@ export default function GuestPage({ eventId }) {
               <b>{eventStats.uploaders}</b>
               <span>位朋友已上传</span>
             </div>
+            {info.message_count ? (
+              <div>
+                <b>{info.message_count}</b>
+                <span>条留言</span>
+              </div>
+            ) : null}
           </div>
         </div>
       </header>
@@ -583,12 +793,15 @@ export default function GuestPage({ eventId }) {
         <HealthBanner health={health} />
         <UploadPanel
           eventId={eventId}
-          uploadOpen={info.upload_open}
+          uploadOpen={writable}
+          nickname={nickname}
+          onNicknameChange={updateNickname}
           onUploaded={() => {
             if (galleryState === "ready") pollNew();
           }}
           onViewMine={(label, uploadId) => {
             setFilterType("all");
+            setOnlyFeatured(false);
             setUploaderSearch("");
             setLightboxIndex(null);
             setFilterUploader(label);
@@ -604,7 +817,7 @@ export default function GuestPage({ eventId }) {
             <div>
               <h2>活动画廊</h2>
               <p className="lead">
-                每张照片与大屏同步上墙，点击可看大图或播放视频预览。
+                每张照片与大屏同步上墙，留言也在这里直接上墙；点击可看大图或播放视频预览。
                 我们已在发布前剥离 GPS 与设备元数据。
               </p>
             </div>
@@ -613,6 +826,57 @@ export default function GuestPage({ eventId }) {
               隐私默认剥离
             </span>
           </div>
+
+          {writable ? (
+            <form className="message-composer" onSubmit={handlePostMessage}>
+              <div className="composer-head">
+                <h3>留言墙</h3>
+                <span className="muted small-note">直接上墙 · 主持人事后可整理</span>
+              </div>
+              <div className="composer-row">
+                <div className="field composer-nick">
+                  <label htmlFor="message-nickname">昵称</label>
+                  <input
+                    id="message-nickname"
+                    type="text"
+                    maxLength={40}
+                    value={nickname}
+                    onChange={(event) => updateNickname(event.target.value)}
+                    placeholder="guest"
+                    autoComplete="off"
+                  />
+                </div>
+                <div className="field composer-body">
+                  <label htmlFor="message-body">写一句留言</label>
+                  <textarea
+                    id="message-body"
+                    rows={2}
+                    maxLength={500}
+                    value={messageBody}
+                    onChange={(event) => {
+                      setMessageBody(event.target.value);
+                      if (messageError) setMessageError("");
+                    }}
+                    placeholder="想对大家说的话…（1–500 字）"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-main composer-send"
+                  disabled={postingMessage}
+                >
+                  {postingMessage ? "发送中…" : "发送留言"}
+                </button>
+              </div>
+              {messageError ? (
+                <p className="form-error" role="alert">{messageError}</p>
+              ) : null}
+            </form>
+          ) : (
+            <div className="event-ended-notice" role="status">
+              活动已结束 · 留言入口已关闭，照片与留言仍可浏览
+            </div>
+          )}
 
           <div className="filters" id="gallery-filters">
             <div className="filter-row">
@@ -645,6 +909,17 @@ export default function GuestPage({ eventId }) {
                 }}
               >
                 视频
+              </button>
+              <button
+                type="button"
+                className={`chip featured-chip ${onlyFeatured ? "on" : ""}`}
+                aria-pressed={onlyFeatured}
+                onClick={() => {
+                  setOnlyFeatured((value) => !value);
+                  setLightboxIndex(null);
+                }}
+              >
+                只看精选
               </button>
             </div>
             {uploaders.length ? (
@@ -703,9 +978,36 @@ export default function GuestPage({ eventId }) {
                 重新加载
               </button>
             </div>
-          ) : filtered.length ? (
+          ) : timeline.length ? (
             <div className="masonry">
-              {filtered.map((upload, index) => {
+              {timeline.map((item) => {
+                if (item.kind === "message") {
+                  const message = item.message;
+                  const author = message.author_label || "guest";
+                  return (
+                    <article
+                      key={item.key}
+                      data-message-id={message.id}
+                      className={`card msgcard ${justPostedId === message.id ? "newflash" : ""}`}
+                    >
+                      <p className="q">{message.body}</p>
+                      <div className="who2">
+                        <span
+                          className="ava"
+                          style={{ background: avatarColor(author) }}
+                        >
+                          {initials(author)}
+                        </span>
+                        <b>{author}</b>
+                        <span className="tm">
+                          {formatShortTime(message.created_at, true)}
+                        </span>
+                      </div>
+                    </article>
+                  );
+                }
+                const upload = item.upload;
+                const index = item.lightboxIndex;
                 const uploader = upload.uploader_label || "guest";
                 const isVideo = upload.kind === "video";
                 const imageUrl = gridImageUrl(upload);
@@ -713,7 +1015,7 @@ export default function GuestPage({ eventId }) {
                 const showRecent = isNew || isRecentUpload(upload);
                 return (
                   <article
-                    key={upload.id}
+                    key={item.key}
                     data-upload-id={upload.id}
                     className={`card ${isNew ? "newflash" : ""}`}
                     tabIndex={0}
@@ -739,7 +1041,14 @@ export default function GuestPage({ eventId }) {
                           {isVideo ? <IconVideo width="30" height="30" /> : <IconImage width="30" height="30" />}
                         </div>
                       )}
-                      {showRecent ? <span className="badge new-badge">刚刚上墙</span> : null}
+                      {upload.featured ? (
+                        <span className="badge featured-badge">精选</span>
+                      ) : null}
+                      {showRecent ? (
+                        <span className={`badge new-badge ${upload.featured ? "with-featured" : ""}`}>
+                          刚刚上墙
+                        </span>
+                      ) : null}
                       {isVideo ? (
                         <>
                           {upload.duration_s ? (
@@ -764,7 +1073,7 @@ export default function GuestPage({ eventId }) {
                 );
               })}
             </div>
-          ) : gallery.length ? (
+          ) : gallery.length || messages.length ? (
             <div className="empty-gallery">
               <p>这个筛选下还没有内容。</p>
               <button
@@ -772,6 +1081,7 @@ export default function GuestPage({ eventId }) {
                 className="btn btn-ghost btn-small"
                 onClick={() => {
                   setFilterType("all");
+                  setOnlyFeatured(false);
                   setUploaderSearch("");
                   if (filterUploader !== "all") selectUploader("all");
                 }}
@@ -786,11 +1096,11 @@ export default function GuestPage({ eventId }) {
               </div>
               <h3>第一张照片还在路上</h3>
               <p>
-                {info.upload_open
+                {writable
                   ? "选几张现场的照片或视频，处理完成后会立刻出现在这里。"
                   : "本次活动还没有可展示的照片，感谢参与。"}
               </p>
-              {info.upload_open ? (
+              {writable ? (
                 <button type="button" className="btn btn-main btn-small" onClick={() => scrollToId("upload")}>
                   <IconLink width="15" height="15" />
                   去上传第一张

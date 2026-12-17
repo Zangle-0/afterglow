@@ -129,6 +129,68 @@ export function adminRetryUpload(eventId, uploadId) {
   );
 }
 
+export function adminArchiveEvent(eventId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/archive`,
+    { method: "POST" }
+  );
+}
+
+export function adminUnarchiveEvent(eventId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/unarchive`,
+    { method: "POST" }
+  );
+}
+
+export function adminFeatureUpload(eventId, uploadId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/uploads/${uploadId}/feature`,
+    { method: "POST" }
+  );
+}
+
+export function adminUnfeatureUpload(eventId, uploadId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/uploads/${uploadId}/unfeature`,
+    { method: "POST" }
+  );
+}
+
+export function adminExportZipUrl(eventId) {
+  return `/api/v1/admin/events/${encodeURIComponent(eventId)}/export.zip`;
+}
+
+export async function adminListMessages(eventId, { status = "all" } = {}) {
+  const all = [];
+  let cursor = null;
+  for (let guard = 0; guard < 200; guard += 1) {
+    const params = new URLSearchParams({ limit: "100", status });
+    if (cursor !== null) params.set("cursor", String(cursor));
+    const page = await apiRequest(
+      `/api/v1/admin/events/${encodeURIComponent(eventId)}/messages?${params.toString()}`
+    );
+    all.push(...(page.messages || []));
+    cursor = page.next_cursor;
+    if (cursor === null || cursor === undefined) break;
+  }
+  return all;
+}
+
+export function adminDeleteMessage(eventId, messageId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/messages/${messageId}/delete`,
+    { method: "POST" }
+  );
+}
+
+export function adminRestoreMessage(eventId, messageId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/messages/${messageId}/restore`,
+    { method: "POST" }
+  );
+}
+
 // -- guest ------------------------------------------------------------
 
 export function guestGetEvent(eventId) {
@@ -220,6 +282,52 @@ export function guestUploadStatus(eventId, uploadId) {
   return apiRequest(
     `/api/v1/events/${encodeURIComponent(eventId)}/uploads/${uploadId}/status`
   );
+}
+
+export async function guestGetMessages(
+  eventId,
+  { since, cursor, limit = 100 } = {}
+) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (since !== undefined && since !== null) params.set("since", String(since));
+  else if (cursor !== undefined && cursor !== null) params.set("cursor", String(cursor));
+  return apiRequest(
+    `/api/v1/events/${encodeURIComponent(eventId)}/messages?${params.toString()}`
+  );
+}
+
+export async function guestGetAllMessages(eventId) {
+  const all = [];
+  let cursor = null;
+  for (let guard = 0; guard < 200; guard += 1) {
+    const page = await guestGetMessages(eventId, { cursor, limit: 100 });
+    all.push(...(page.messages || []));
+    cursor = page.next_cursor;
+    if (cursor === null || cursor === undefined) break;
+  }
+  return all;
+}
+
+export async function guestGetMessagesSince(eventId, since) {
+  const all = [];
+  let sinceBound = since;
+  for (let guard = 0; guard < 50; guard += 1) {
+    const page = await guestGetMessages(eventId, {
+      since: sinceBound,
+      limit: 100,
+    });
+    all.push(...(page.messages || []));
+    if (page.next_cursor === null || page.next_cursor === undefined) break;
+    sinceBound = page.next_cursor;
+  }
+  return all;
+}
+
+export function guestPostMessage(eventId, { nickname, body }) {
+  return apiRequest(`/api/v1/events/${encodeURIComponent(eventId)}/messages`, {
+    method: "POST",
+    json: { nickname, body },
+  });
 }
 
 export function healthz() {

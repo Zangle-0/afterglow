@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  adminArchiveEvent,
   adminCreateEvent,
+  adminDeleteMessage,
   adminDeleteUpload,
+  adminExportZipUrl,
+  adminFeatureUpload,
   adminGetEvent,
   adminListEvents,
+  adminListMessages,
   adminListUploads,
   adminLogin,
   adminLogout,
+  adminRestoreMessage,
   adminRestoreUpload,
   adminRetryUpload,
   adminToggleUpload,
+  adminUnarchiveEvent,
+  adminUnfeatureUpload,
   healthz,
 } from "../api.js";
 import Brand from "../components/Brand.jsx";
@@ -17,26 +25,32 @@ import HealthBanner from "../components/HealthBanner.jsx";
 import QrCode from "../components/QrCode.jsx";
 import { useToast } from "../components/Toast.jsx";
 import {
+  IconArchive,
   IconCopy,
   IconDownload,
   IconImage,
   IconLock,
+  IconMessage,
   IconPlay,
   IconRefresh,
   IconRetry,
   IconScreen,
+  IconStar,
   IconTrash,
   IconUpload,
   IconVideo,
 } from "../icons.jsx";
 import { Link, useRouter } from "../router.jsx";
 import {
+  avatarColor,
   copyText,
   errorMessage,
   failureCodeLabel,
+  formatBytes,
   formatDateTime,
   formatShortTime,
   hostThumbUrl,
+  initials,
   mediaFor,
 } from "../utils.js";
 
@@ -240,11 +254,20 @@ function EventListView({
                       <span>
                         <b>{item.video_count ?? 0}</b> 视频
                       </span>
+                      <span>
+                        <b>{item.message_count ?? 0}</b> 留言
+                      </span>
                       <span className="muted">
                         最近上传：{item.last_upload_at ? formatDateTime(item.last_upload_at) : "—"}
                       </span>
                     </div>
                   </div>
+                  {item.archived ? (
+                    <span className="pill warm event-archived-badge">
+                      <IconArchive width="12" height="12" />
+                      已归档
+                    </span>
+                  ) : null}
                   {failed > 0 ? (
                     <span className="pill bad event-failed-badge">{failed} 失败</span>
                   ) : null}
@@ -256,12 +279,12 @@ function EventListView({
                       </span>
                     ) : null}
                     <span className="muted small-note">
-                      {item.upload_open ? "上传开放" : "已关闭"}
+                      {item.archived ? "只读" : item.upload_open ? "上传开放" : "已关闭"}
                     </span>
                     <button
                       type="button"
                       className={`sw ${item.upload_open ? "on" : ""}`}
-                      disabled={busy}
+                      disabled={busy || Boolean(item.archived)}
                       aria-label={item.upload_open ? `关闭 ${item.name} 的上传` : `开放 ${item.name} 的上传`}
                       aria-pressed={Boolean(item.upload_open)}
                       onClick={() => onToggleUpload(item)}
@@ -289,8 +312,19 @@ function EventListView({
   );
 }
 
-function AdminUploadCard({ upload, busy, onDelete, onRestore, onRetry }) {
+function AdminUploadCard({
+  upload,
+  busy,
+  archived,
+  onDelete,
+  onRestore,
+  onRetry,
+  onToggleFeature,
+}) {
   const isVideo = upload.kind === "video";
+  const actionsDisabled = busy || archived;
+  const canFeature =
+    upload.status === "active" && upload.task_state === "done";
   const thumbUrl = hostThumbUrl(upload);
   const originalUrl = upload.original_url || null;
   const previewUrl = mediaFor(upload, "preview");
@@ -327,7 +361,7 @@ function AdminUploadCard({ upload, busy, onDelete, onRestore, onRetry }) {
             type="button"
             className="overlay-btn main"
             onClick={() => onRestore(upload)}
-            disabled={busy}
+            disabled={actionsDisabled}
           >
             {busy ? "恢复中…" : "恢复上墙"}
           </button>
@@ -340,7 +374,7 @@ function AdminUploadCard({ upload, busy, onDelete, onRestore, onRetry }) {
               type="button"
               className="overlay-btn"
               onClick={() => onRetry(upload)}
-              disabled={busy}
+              disabled={actionsDisabled}
             >
               {busy ? "处理中…" : "重试"}
             </button>
@@ -360,6 +394,26 @@ function AdminUploadCard({ upload, busy, onDelete, onRestore, onRetry }) {
         </div>
       ) : (
         <>
+          {canFeature ? (
+            <button
+              type="button"
+              className={`mitem-quick star ${upload.featured ? "on" : ""}`}
+              onClick={() => onToggleFeature(upload)}
+              disabled={actionsDisabled}
+              aria-label={upload.featured ? "取消精选" : "设为精选"}
+              aria-pressed={Boolean(upload.featured)}
+              title={upload.featured ? "取消精选" : "设为精选"}
+            >
+              <IconStar
+                width="13"
+                height="13"
+                fill={upload.featured ? "currentColor" : "none"}
+              />
+              <span className="visually-hidden">
+                {upload.featured ? "取消精选" : "设为精选"}
+              </span>
+            </button>
+          ) : null}
           {isVideo && previewUrl ? (
             <a
               className="mitem-quick preview"
@@ -393,7 +447,7 @@ function AdminUploadCard({ upload, busy, onDelete, onRestore, onRetry }) {
           type="button"
           className="del mitem-delete"
           onClick={() => onDelete(upload)}
-          disabled={busy}
+          disabled={actionsDisabled}
           aria-label={`删除 ${upload.uploader_label} 的上传`}
           title="删除"
         >
@@ -407,6 +461,228 @@ function AdminUploadCard({ upload, busy, onDelete, onRestore, onRetry }) {
         <span className="mb-time">{formatShortTime(upload.created_at, true)}</span>
       </div>
     </article>
+  );
+}
+
+function AdminMessagesPanel({ eventId, onChanged }) {
+  const showToast = useToast();
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [messages, setMessages] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [busyIds, setBusyIds] = useState(() => new Set());
+  const loadRef = useRef(null);
+  const busyRef = useRef(new Set());
+  busyRef.current = busyIds;
+
+  const handleError = useCallback(
+    (err) => {
+      if (err && err.status === 401) {
+        showToast("登录已失效，请重新登录");
+        window.dispatchEvent(new CustomEvent("afterglow-unauthorized"));
+      } else {
+        showToast(errorMessage(err));
+      }
+    },
+    [showToast]
+  );
+
+  const loadMessages = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoading(true);
+      try {
+        const data = await adminListMessages(eventId, {
+          status: statusFilter,
+        });
+        setMessages(data);
+        setError("");
+      } catch (err) {
+        if (err && err.status === 401) {
+          handleError(err);
+          return;
+        }
+        if (!silent) setError(errorMessage(err));
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [eventId, statusFilter, handleError]
+  );
+  loadRef.current = loadMessages;
+
+  useEffect(() => {
+    setMessages([]);
+    loadMessages();
+  }, [loadMessages]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (busyRef.current.size > 0) return;
+      loadRef.current?.({ silent: true });
+    }, 3000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const setBusy = (id, value) => {
+    setBusyIds((previous) => {
+      const next = new Set(previous);
+      if (value) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const handleDelete = async (message) => {
+    setBusy(message.id, true);
+    try {
+      await adminDeleteMessage(eventId, message.id);
+      await loadMessages({ silent: true });
+      onChanged?.();
+      showToast("已删除留言", {
+        label: "撤销",
+        onClick: async () => {
+          try {
+            await adminRestoreMessage(eventId, message.id);
+            await loadMessages({ silent: true });
+            onChanged?.();
+            showToast("已恢复留言");
+          } catch (err) {
+            handleError(err);
+          }
+        },
+      });
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(message.id, false);
+    }
+  };
+
+  const handleRestore = async (message) => {
+    setBusy(message.id, true);
+    try {
+      await adminRestoreMessage(eventId, message.id);
+      await loadMessages({ silent: true });
+      onChanged?.();
+      showToast("已恢复留言");
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(message.id, false);
+    }
+  };
+
+  return (
+    <section className="panel wide messages-panel">
+      <div className="panel-title-row">
+        <div>
+          <h2>留言管理</h2>
+          <p className="pd">
+            留言直接上墙、不事前审核；删除后立即从宾客画廊与大屏隐藏，可随时恢复。
+          </p>
+        </div>
+        <div className="filter-row message-status-filter">
+          {[
+            ["all", "全部"],
+            ["active", "正常"],
+            ["deleted", "已删除"],
+          ].map(([value, label]) => (
+            <button
+              type="button"
+              key={value}
+              className={`chip ${statusFilter === value ? "on" : ""}`}
+              onClick={() => setStatusFilter(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {loading && !messages.length ? (
+        <div className="gallery-loading">
+          <div className="spinner" aria-hidden="true" />
+          <p>正在加载留言…</p>
+        </div>
+      ) : error && !messages.length ? (
+        <div className="state-box">
+          <p>{error}</p>
+          <button
+            type="button"
+            className="btn btn-main btn-small"
+            onClick={() => loadMessages()}
+          >
+            <IconRetry width="15" height="15" />
+            重新加载
+          </button>
+        </div>
+      ) : messages.length ? (
+        <div className="admin-message-list">
+          {messages.map((message) => {
+            const author = message.author_label || "guest";
+            const busy = busyIds.has(message.id);
+            const deleted = message.status === "deleted";
+            return (
+              <article
+                key={message.id}
+                className={`admin-message-row ${deleted ? "is-deleted" : ""}`}
+              >
+                <div className="admin-message-main">
+                  <div className="admin-message-head">
+                    <span
+                      className="ava"
+                      style={{ background: avatarColor(author) }}
+                    >
+                      {initials(author)}
+                    </span>
+                    <b>{author}</b>
+                    <span className={`pill ${deleted ? "muted" : "ok"}`}>
+                      {deleted ? "已删除" : "已上墙"}
+                    </span>
+                    <span className="muted small-note">
+                      {formatDateTime(message.created_at)}
+                    </span>
+                  </div>
+                  <p className="admin-message-body">{message.body}</p>
+                </div>
+                <div className="admin-message-actions">
+                  {deleted ? (
+                    <button
+                      type="button"
+                      className="btn btn-main btn-small"
+                      onClick={() => handleRestore(message)}
+                      disabled={busy}
+                    >
+                      <IconMessage width="14" height="14" />
+                      {busy ? "恢复中…" : "恢复留言"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-small"
+                      onClick={() => handleDelete(message)}
+                      disabled={busy}
+                    >
+                      <IconTrash width="14" height="14" />
+                      删除
+                    </button>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="empty-gallery compact">
+          <div className="empty-icon">
+            <IconMessage width="28" height="28" />
+          </div>
+          <h3>还没有留言</h3>
+          <p>宾客发送的留言会显示在这里。</p>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -427,6 +703,7 @@ function EventDetailView({
   const { navigate } = useRouter();
   const showToast = useToast();
   const [toggling, setToggling] = useState(false);
+  const [archiving, setArchiving] = useState(false);
   const [busyIds, setBusyIds] = useState(() => new Set());
   const busyRef = useRef(new Set());
   busyRef.current = busyIds;
@@ -469,8 +746,46 @@ function EventDetailView({
     }
   };
 
+  const handleArchive = async (archived) => {
+    if (!detail || archiving) return;
+    setArchiving(true);
+    try {
+      const updated = archived
+        ? await adminArchiveEvent(eventId)
+        : await adminUnarchiveEvent(eventId);
+      onDetailUpdate(updated);
+      onRefreshDetail();
+      showToast(
+        archived
+          ? "已归档活动，上传与留言已关闭；已有内容仍可浏览"
+          : "已取消归档，活动恢复可写"
+      );
+    } catch (err) {
+      authOrToast(err);
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const handleFeature = async (upload) => {
+    if (!detail) return;
+    setBusy(upload.id, true);
+    try {
+      const updated = upload.featured
+        ? await adminUnfeatureUpload(eventId, upload.id)
+        : await adminFeatureUpload(eventId, upload.id);
+      onReplaceUpload(updated);
+      onRefreshDetail();
+      showToast(updated.featured ? "已设为精选" : "已取消精选");
+    } catch (err) {
+      authOrToast(err);
+    } finally {
+      setBusy(upload.id, false);
+    }
+  };
+
   const handleToggle = async () => {
-    if (!detail || toggling) return;
+    if (!detail || toggling || detail.archived) return;
     setToggling(true);
     try {
       const result = await adminToggleUpload(eventId);
@@ -590,11 +905,16 @@ function EventDetailView({
   const failedCount = Number(
     detail.failed_count ?? uploads.filter((item) => item.status === "publish_failed").length
   );
-  const uploaderCount = new Set(
-    uploads
-      .filter((item) => item.status !== "deleted")
-      .map((item) => item.uploader_label || "guest")
-  ).size;
+  const uploaderCount = Number(
+    detail.uploader_count ??
+      new Set(
+        uploads
+          .filter((item) => item.status === "active")
+          .map((item) => item.uploader_label || "guest")
+      ).size
+  );
+  const storageBytes = Number(detail.storage_bytes ?? 0);
+  const messageCount = Number(detail.message_count ?? 0);
   const pendingCount = uploads.filter((item) =>
     ["queued", "processing"].includes(item.task_state)
   ).length;
@@ -608,6 +928,12 @@ function EventDetailView({
           </button>
           <div className="detail-title-row">
             <h1>{detail.name}</h1>
+            {detail.archived ? (
+              <span className="pill warm detail-archived-badge">
+                <IconArchive width="12" height="12" />
+                已归档
+              </span>
+            ) : null}
             <span className={`pill ${detail.upload_open ? "ok" : "muted"}`}>
               {detail.upload_open ? "上传开放中" : "上传已关闭"}
             </span>
@@ -618,9 +944,11 @@ function EventDetailView({
             ) : null}
           </div>
           <p className="lead">
-            {detail.upload_open
-              ? "宾客扫描二维码即可免注册上传；上传处理完成后立刻出现在画廊与大屏。"
-              : "上传已截止，宾客仍可浏览画廊；随时可以重新开放上传。"}
+            {detail.archived
+              ? "活动已归档，上传与留言已关闭；画廊、留言与大屏仍可只读浏览。"
+              : detail.upload_open
+                ? "宾客扫描二维码即可免注册上传；上传处理完成后立刻出现在画廊与大屏。"
+                : "上传已截止，宾客仍可浏览画廊；随时可以重新开放上传。"}
           </p>
         </div>
         <div className="detail-actions">
@@ -641,6 +969,14 @@ function EventDetailView({
             <IconScreen width="15" height="15" />
             打开大屏
           </a>
+          <a
+            className="btn btn-ghost btn-small"
+            href={adminExportZipUrl(eventId)}
+            download
+          >
+            <IconDownload width="15" height="15" />
+            打包下载
+          </a>
           <button type="button" className="btn btn-ghost btn-small" onClick={onReload}>
             <IconRefresh width="15" height="15" />
             刷新
@@ -649,6 +985,12 @@ function EventDetailView({
       </div>
 
       <HealthBanner health={health} />
+      {detail.archived ? (
+        <div className="archived-banner" role="status">
+          <strong>活动已归档</strong>
+          <span>上传与留言已关闭，已有画廊、留言与大屏保持可读；取消归档可恢复可写状态。</span>
+        </div>
+      ) : null}
 
       <div className="host-grid">
         <section className="panel qr-panel">
@@ -703,21 +1045,45 @@ function EventDetailView({
             <div className="st">
               <b>开放上传</b>
               <span>
-                {detail.upload_open
-                  ? "当前宾客可以继续上传；关闭后活动转为只读，进行中的分片会话会中止。"
-                  : "当前已关闭上传；重新开启后宾客可继续扫码上传。"}
+                {detail.archived
+                  ? "活动已归档，上传相关操作已禁用；取消归档后可恢复原上传开关状态。"
+                  : detail.upload_open
+                    ? "当前宾客可以继续上传；关闭后活动转为只读，进行中的分片会话会中止。"
+                    : "当前已关闭上传；重新开启后宾客可继续扫码上传。"}
               </span>
             </div>
             <button
               type="button"
               className={`sw ${detail.upload_open ? "on" : ""}`}
               onClick={handleToggle}
-              disabled={toggling}
+              disabled={toggling || detail.archived}
               aria-label={detail.upload_open ? "关闭上传" : "开放上传"}
               aria-pressed={Boolean(detail.upload_open)}
             >
               <span className="visually-hidden">
                 {detail.upload_open ? "关闭上传" : "开放上传"}
+              </span>
+            </button>
+          </div>
+          <div className="switch-row">
+            <div className="st">
+              <b>归档活动</b>
+              <span>
+                {detail.archived
+                  ? "已归档：活动只读，上传与留言入口关闭；取消归档后恢复可写。"
+                  : "归档后活动转为只读：关闭上传与留言，已有内容仍可浏览；随时可取消归档。"}
+              </span>
+            </div>
+            <button
+              type="button"
+              className={`sw archive-switch ${detail.archived ? "on" : ""}`}
+              onClick={() => handleArchive(!detail.archived)}
+              disabled={archiving}
+              aria-label={detail.archived ? "取消归档" : "归档活动"}
+              aria-pressed={Boolean(detail.archived)}
+            >
+              <span className="visually-hidden">
+                {detail.archived ? "取消归档" : "归档活动"}
               </span>
             </button>
           </div>
@@ -775,18 +1141,30 @@ function EventDetailView({
             </div>
           ) : null}
 
-          <div className="statrow three-stats">
+          <div className="statrow six-stats">
+            <div className="stat">
+              <b>{uploaderCount}</b>
+              <span>上传人数</span>
+            </div>
             <div className="stat">
               <b>{photoCount}</b>
               <span>照片</span>
             </div>
             <div className="stat">
-              <b>{uploaderCount}</b>
-              <span>上传者</span>
+              <b>{videoCount}</b>
+              <span>视频</span>
             </div>
             <div className={`stat ${failedCount > 0 ? "stat-fail" : ""}`}>
               <b>{failedCount}</b>
               <span>失败数</span>
+            </div>
+            <div className="stat">
+              <b>{formatBytes(storageBytes)}</b>
+              <span>存储占用</span>
+            </div>
+            <div className="stat">
+              <b>{messageCount}</b>
+              <span>留言数</span>
             </div>
           </div>
 
@@ -810,9 +1188,11 @@ function EventDetailView({
                   key={upload.id}
                   upload={upload}
                   busy={busyIds.has(upload.id)}
+                  archived={Boolean(detail.archived)}
                   onDelete={handleDelete}
                   onRestore={handleRestore}
                   onRetry={handleRetry}
+                  onToggleFeature={handleFeature}
                 />
               ))}
             </div>
@@ -826,6 +1206,8 @@ function EventDetailView({
             </div>
           )}
         </section>
+
+        <AdminMessagesPanel eventId={eventId} onChanged={onRefreshDetail} />
       </div>
     </>
   );

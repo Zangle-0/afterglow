@@ -44,14 +44,18 @@ export default function UploadPanel({
   onUploaded,
   onViewMine,
   onUploadsClosed,
+  nickname: controlledNickname,
+  onNicknameChange,
 }) {
-  const [nickname, setNickname] = useState(() => {
+  const [localNickname, setLocalNickname] = useState(() => {
     try {
       return window.localStorage.getItem("pa_nickname") || "";
     } catch {
       return "";
     }
   });
+  const nickname =
+    controlledNickname !== undefined ? controlledNickname : localNickname;
   const [items, setItems] = useState([]);
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef(null);
@@ -277,9 +281,13 @@ export default function UploadPanel({
     [drainQueue, updateItem]
   );
 
-  function onNicknameChange(event) {
+  function handleNicknameInput(event) {
     const value = event.target.value;
-    setNickname(value);
+    if (onNicknameChange) {
+      onNicknameChange(value);
+      return;
+    }
+    setLocalNickname(value);
     try {
       window.localStorage.setItem("pa_nickname", value.trim());
     } catch {
@@ -340,7 +348,7 @@ export default function UploadPanel({
             type="text"
             maxLength={40}
             value={nickname}
-            onChange={onNicknameChange}
+            onChange={handleNicknameInput}
             placeholder="例如：小马"
             autoComplete="off"
           />

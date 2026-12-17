@@ -156,6 +156,8 @@ export function errorMessage(err) {
       return "该活动需要口令，请先解锁";
     case "uploads_closed":
       return "上传已截止";
+    case "event_closed":
+      return "活动已结束，当前不可上传或发留言";
     case "rate_limited":
       return "尝试过于频繁，请稍后再试";
     case "file_too_large":

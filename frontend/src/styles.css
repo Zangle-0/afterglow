@@ -3157,3 +3157,359 @@ code {
     font-size: clamp(22px, 7vw, 34px);
   }
 }
+
+
+/* ---------- T4: guestbook, archive, featured, ZIP, stats ---------- */
+
+.field textarea {
+  width: 100%;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--line2);
+  border-radius: 13px;
+  padding: 11px 14px;
+  color: var(--cream);
+  font-size: 15px;
+  outline: none;
+  line-height: 1.55;
+  resize: vertical;
+  font-family: inherit;
+  min-height: 64px;
+}
+
+.field textarea::placeholder {
+  color: #7f6b52;
+}
+
+.field textarea:focus {
+  border-color: var(--amber);
+}
+
+.message-composer {
+  background: var(--panel);
+  border: 1px solid var(--line2);
+  border-radius: 18px;
+  padding: 18px 20px;
+  margin: 18px 0 4px;
+}
+
+.composer-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.composer-head h3 {
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--cream);
+  letter-spacing: 0.04em;
+}
+
+.composer-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  align-items: end;
+}
+
+@media (min-width: 820px) {
+  .composer-row {
+    grid-template-columns: 180px minmax(0, 1fr) auto;
+  }
+}
+
+.composer-row .field {
+  margin: 0;
+}
+
+.composer-send {
+  min-height: 48px;
+  align-self: end;
+}
+
+.event-ended-notice {
+  margin: 18px 0 4px;
+  padding: 13px 18px;
+  border-radius: 14px;
+  background: rgba(242, 178, 92, 0.08);
+  border: 1px solid var(--line);
+  color: var(--amber2);
+  font-weight: 700;
+  text-align: center;
+  font-size: 14px;
+}
+
+.msgcard {
+  cursor: default;
+  background: linear-gradient(155deg, #f9f0dc, #f1dfbc);
+  color: #43301a;
+  padding: 22px 18px 15px;
+  border: none;
+  position: relative;
+}
+
+.msgcard:hover {
+  transform: translateY(-3px);
+}
+
+.msgcard .q {
+  font-family: var(--serif);
+  font-size: 17.5px;
+  font-weight: 700;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.msgcard .who2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  font-size: 13px;
+  color: #8a6b42;
+}
+
+.msgcard .who2 b {
+  color: #5a4022;
+}
+
+.msgcard .who2 .tm {
+  margin-left: auto;
+  font-size: 12px;
+  color: #8a6b42;
+}
+
+.msgcard::before {
+  content: "留言";
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  font-size: 11px;
+  letter-spacing: 0.3em;
+  color: #b98d54;
+}
+
+.featured-badge {
+  top: 11px;
+  left: 11px;
+  background: linear-gradient(120deg, var(--ember), var(--amber));
+  color: #fff7ea;
+  border-color: transparent;
+  font-weight: 700;
+}
+
+.new-badge.with-featured {
+  top: 39px;
+}
+
+.featured-chip.on {
+  background: var(--paper);
+  color: #3a2410;
+  font-weight: 700;
+  border-color: var(--paper);
+}
+
+.screen-slide.message-slide {
+  background:
+    radial-gradient(circle at 50% 35%, rgba(232, 131, 58, 0.18), transparent 46%),
+    #050302;
+}
+
+.screen-message-wrap {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 100px 8vw 96px;
+}
+
+.screen-message-card {
+  position: relative;
+  width: min(980px, 86vw);
+  background: linear-gradient(155deg, #f9f0dc, #f1dfbc);
+  color: #43301a;
+  border-radius: 24px;
+  padding: clamp(28px, 4vw, 56px) clamp(24px, 4.5vw, 64px) clamp(22px, 3vw, 38px);
+  box-shadow: 0 34px 80px rgba(0, 0, 0, 0.55);
+}
+
+.screen-message-label {
+  position: absolute;
+  top: clamp(14px, 1.6vw, 22px);
+  right: clamp(18px, 2vw, 28px);
+  font-size: 12px;
+  letter-spacing: 0.3em;
+  color: #b98d54;
+}
+
+.screen-message-body {
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: clamp(24px, 3.2vw, 50px);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.screen-message-author {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: clamp(18px, 2.4vw, 30px);
+  color: #8a6b42;
+  font-size: clamp(14px, 1.3vw, 19px);
+}
+
+.screen-message-author .ava {
+  width: 36px;
+  height: 36px;
+  font-size: 15px;
+}
+
+.screen-message-author b {
+  color: #5a4022;
+}
+
+.screen-message-author span:last-child {
+  margin-left: auto;
+  font-size: 13px;
+  color: #a07c46;
+}
+
+.archived-banner {
+  display: flex;
+  align-items: baseline;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  background: rgba(242, 178, 92, 0.1);
+  border: 1px solid rgba(242, 178, 92, 0.38);
+  color: #f3d8b0;
+  border-radius: 14px;
+  padding: 12px 16px;
+  font-size: 13.5px;
+  margin-bottom: 18px;
+}
+
+.archived-banner strong {
+  color: var(--amber2);
+  white-space: nowrap;
+}
+
+.statrow.six-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (min-width: 860px) {
+  .statrow.six-stats {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.statrow.six-stats .stat b {
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+
+.message-status-filter {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.admin-message-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.admin-message-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 13px 14px;
+  border: 1px solid var(--line2);
+  border-radius: 15px;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.admin-message-row.is-deleted {
+  opacity: 0.72;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.admin-message-row.is-deleted .admin-message-body {
+  text-decoration: line-through;
+  color: var(--dim);
+}
+
+.admin-message-main {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.admin-message-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--mut);
+  font-size: 13px;
+}
+
+.admin-message-head b {
+  color: var(--cream);
+}
+
+.admin-message-body {
+  margin-top: 7px;
+  color: var(--txt);
+  font-size: 14.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.admin-message-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.mitem-quick {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+}
+
+.mitem-quick.star {
+  top: 7px;
+  left: 7px;
+}
+
+.mitem-quick.star.on {
+  background: linear-gradient(120deg, var(--ember), var(--amber));
+  color: #fff7ea;
+}
+
+.mitem-quick.download {
+  top: 37px;
+  left: 7px;
+}
+
+.mitem-quick.preview {
+  top: 67px;
+  left: 7px;
+}
+
+.mitem-quick:disabled,
+.mitem-delete:disabled,
+.overlay-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
