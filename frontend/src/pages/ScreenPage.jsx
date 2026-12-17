@@ -81,6 +81,7 @@ export default function ScreenPage({ eventId }) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [progress, setProgress] = useState(0);
   const [imageLoaded, setImageLoaded] = useState(false);
+  const [loadedSeq, setLoadedSeq] = useState(null);
   const [direction, setDirection] = useState(0);
   const [dragX, setDragX] = useState(0);
 
@@ -139,9 +140,10 @@ export default function ScreenPage({ eventId }) {
 
   const showSlide = useCallback((descriptor, isNew = false) => {
     const old = currentRef.current;
-    currentRef.current = descriptor || null;
     slideSeqRef.current += 1;
     const seq = slideSeqRef.current;
+    const nextCurrent = descriptor ? { ...descriptor, isNew, seq } : null;
+    currentRef.current = nextCurrent;
     clearSlideTiming();
     deadlineRef.current = null;
     remainingRef.current = null;
@@ -162,7 +164,7 @@ export default function ScreenPage({ eventId }) {
     } else {
       setPrevious(null);
     }
-    setCurrent(descriptor ? { ...descriptor, isNew, seq } : null);
+    setCurrent(nextCurrent);
     if (newTagTimerRef.current) clearTimeout(newTagTimerRef.current);
     if (descriptor && isNew) {
       setShowNewTag(true);
@@ -314,12 +316,24 @@ export default function ScreenPage({ eventId }) {
     setImageLoaded(false);
     setProgress(0);
     if (current.kind === "message") {
+      slideLoadedRef.current = true;
+      setImageLoaded(true);
       beginOrResumeSlide(current.seq);
-    } else if (!playingRef.current) {
-      slideLoadedRef.current = false;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current && current.seq]);
+
+  // The photo load event only records loadedSeq; timing starts in this
+  // effect after the slide-reset effect, avoiding an onLoad/effect race.
+  useEffect(() => {
+    const cur = currentRef.current;
+    if (!cur || cur.kind !== "upload") return;
+    if (loadedSeq !== cur.seq) return;
+    slideLoadedRef.current = true;
+    setImageLoaded(true);
+    beginOrResumeSlide(cur.seq);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedSeq, current && current.seq]);
 
   const catchUpIfExpired = useCallback(() => {
     if (!mountedRef.current) return;
@@ -773,12 +787,11 @@ export default function ScreenPage({ eventId }) {
                   alt=""
                   onLoad={() => {
                     if (currentRef.current?.seq === current.seq) {
-                      beginOrResumeSlide(current.seq);
+                      setLoadedSeq(current.seq);
                     }
                   }}
                   onError={() => {
                     if (currentRef.current?.seq === current.seq) {
-                      setImageLoaded(true);
                       setTimeout(() => {
                         if (mountedRef.current) advanceRef.current?.();
                       }, 1200);
