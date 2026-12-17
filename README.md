@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-lockup-dark.png">
+    <img src="assets/logo-lockup-light.png" alt="追忆 Afterglow" width="420">
+  </picture>
+</p>
+
 # 追忆 Afterglow
 
 Self-hosted QR photo collection and live wall for gatherings: the host

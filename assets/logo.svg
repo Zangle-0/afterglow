@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a2110"/>
+      <stop offset="0.55" stop-color="#241407"/>
+      <stop offset="1" stop-color="#171009"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f2b25c"/>
+      <stop offset="1" stop-color="#e8833a"/>
+    </linearGradient>
+    <clipPath id="frame"><rect x="86" y="86" width="340" height="340" rx="52"/></clipPath>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#sky)"/>
+  <g clip-path="url(#frame)">
+    <rect x="86" y="86" width="340" height="340" fill="#1d1108"/>
+    <path d="M116 322a140 140 0 0 1 280 0z" fill="url(#sun)"/>
+    <rect x="86" y="322" width="340" height="104" fill="#120a04"/>
+    <rect x="196" y="352" width="120" height="13" rx="6.5" fill="#e8833a" opacity="0.85"/>
+    <rect x="224" y="384" width="64" height="11" rx="5.5" fill="#f2b25c" opacity="0.55"/>
+  </g>
+  <rect x="86" y="86" width="340" height="340" rx="52" fill="none" stroke="#f5ead9" stroke-width="17"/>
+</svg>

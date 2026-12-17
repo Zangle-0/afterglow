@@ -1,0 +1,14 @@
+{
+  "name": "追忆 Afterglow",
+  "short_name": "追忆",
+  "description": "Self-hosted party photo and video collection",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#171009",
+  "theme_color": "#171009",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

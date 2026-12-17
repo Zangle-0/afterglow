@@ -283,6 +283,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache"},
         )
 
+    # Root-level brand files built from frontend/public (favicon, touch
+    # icon, web app manifest). Whitelist only; anything else falls
+    # through to the SPA fallback below.
+    _ROOT_STATIC = {
+        "favicon.svg": "image/svg+xml",
+        "favicon.ico": "image/x-icon",
+        "apple-touch-icon.png": "image/png",
+        "icon-192.png": "image/png",
+        "icon-512.png": "image/png",
+        "icon-maskable-512.png": "image/png",
+        "manifest.webmanifest": "application/manifest+json",
+    }
+
+    @app.get("/{name}")
+    def root_static(name: str):
+        media_type = _ROOT_STATIC.get(name)
+        if media_type is None:
+            if name in ("media", "healthz", "data", "events", "uploads", "api"):
+                return JSONResponse({"detail": "Not found."}, status_code=404)
+            return frontend_index()
+        path = STATIC_DIR / name
+        if not path.is_file():
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        return FileResponse(
+            path,
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
     @app.get("/")
     def root():
         return RedirectResponse(url="/admin", status_code=303)
