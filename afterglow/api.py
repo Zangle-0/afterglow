@@ -4,17 +4,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import io
 import ipaddress
 import logging
 import os
+import queue
 import threading
 import time
 import unicodedata
+import zipfile
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import pipeline, security, sessions
 from . import video as video_module
@@ -132,6 +136,110 @@ def clean_message_body(raw: str) -> str | None:
     if not text or len(text) > 500:
         return None
     return text
+
+
+class _ZipClientGone(Exception):
+    pass
+
+
+class _ZipQueueWriter:
+    """Minimal unseekable stream that hands zip bytes to an async consumer.
+
+    zipfile only needs write/tell; backpressure via a bounded queue keeps
+    memory flat regardless of how many large originals are in the archive.
+    """
+
+    def __init__(self, maxsize: int = 8) -> None:
+        self.queue: queue.Queue = queue.Queue(maxsize=maxsize)
+        self.pos = 0
+        self.aborted = threading.Event()
+
+    def write(self, data) -> int:
+        if not data:
+            return 0
+        chunk = bytes(data)
+        while not self.aborted.is_set():
+            try:
+                self.queue.put(("data", chunk), timeout=0.5)
+                self.pos += len(chunk)
+                return len(chunk)
+            except queue.Full:
+                continue
+        raise _ZipClientGone()
+
+    def tell(self) -> int:
+        return self.pos
+
+    def flush(self) -> None:
+        pass
+
+    def seekable(self) -> bool:
+        return False
+
+    def seek(self, *args) -> None:
+        raise io.UnsupportedOperation("seek")
+
+
+def _zip_component(raw: str, fallback: str) -> str:
+    name = (raw or "").replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = "".join(
+        ch for ch in name if ch.isprintable() and ch not in '/\\'
+    ).strip()
+    return cleaned or fallback
+
+
+def stream_zip_export(uploads: list[dict], data_dir: Path):
+    """Return an async byte iterator producing a ZIP without buffering it."""
+    writer = _ZipQueueWriter()
+
+    def produce() -> None:
+        try:
+            with zipfile.ZipFile(
+                writer,
+                "w",
+                compression=zipfile.ZIP_DEFLATED,
+                allowZip64=True,
+            ) as archive:
+                for upload in uploads:
+                    path = data_dir / upload["stored_path"]
+                    if not path.is_file():
+                        continue
+                    folder = _zip_component(upload["uploader_label"], "guest")
+                    filename = (
+                        f"{upload['id']}_"
+                        f"{_zip_component(upload['original_filename'], 'file')}"
+                    )
+                    archive.write(path, f"{folder}/{filename}")
+        except _ZipClientGone:
+            pass
+        except Exception:
+            log.exception("zip export closed unexpectedly")
+        finally:
+            try:
+                writer.queue.put(("done", None), timeout=1.0)
+            except Exception:
+                pass
+
+    threading.Thread(
+        target=produce, name="afterglow-zip-export", daemon=True
+    ).start()
+
+    async def iterate():
+        try:
+            while True:
+                kind, payload = await asyncio.to_thread(writer.queue.get)
+                if kind == "done":
+                    break
+                yield payload
+        finally:
+            writer.aborted.set()
+            try:
+                while True:
+                    writer.queue.get_nowait()
+            except queue.Empty:
+                pass
+
+    return iterate()
 
 
 def serialize_event(
@@ -563,6 +671,32 @@ def register_api_routes(
         db.set_upload_featured(parsed_upload_id, False)
         return serialize_upload(
             db, db.get_upload(parsed_upload_id), host=True
+        )
+
+    @app.get("/api/v1/admin/events/{event_id}/export.zip")
+    def admin_export_zip(request: Request, event_id: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        uploads = [
+            upload
+            for upload in db.list_active_uploads(event_id)
+            if (settings.data_dir / upload["stored_path"]).is_file()
+        ]
+        if not uploads:
+            return api_error(404, "not_found", "Not found.")
+        return StreamingResponse(
+            stream_zip_export(uploads, settings.data_dir),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="afterglow-{event_id}.zip"'
+                ),
+                "Cache-Control": "private",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @app.get("/api/v1/admin/events/{event_id}/uploads")

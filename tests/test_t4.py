@@ -8,6 +8,7 @@ import io
 import json
 import sqlite3
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -636,3 +637,109 @@ def test_event_stats_fields_match_known_data(env):
     post_message(guest, event_id, "three", "Cy")
     assert client.get(f"/api/v1/admin/events/{event_id}").json()["message_count"] == 2
     assert db.count_messages(event_id, active_only=False) == 3
+
+
+# -- ZIP export (A10) ---------------------------------------------------
+
+
+def test_export_zip_groups_by_uploader_and_excludes_inactive(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Zip Event")
+    event_id = event["id"]
+    db = Database(settings.db_path)
+
+    alex1 = upload_photo(client, event_id, (1, 2, 3), "a.jpg", "Alex")
+    alex2 = upload_photo(client, event_id, (4, 5, 6), "b.jpg", "Alex")
+    bea = upload_photo(client, event_id, (7, 8, 9), "b.jpg", "Bea")
+    broken = upload_bytes(
+        client,
+        event_id,
+        b"\xff\xd8\xff\xe0" + b"\x00" * 50 + b"\xff\xd9",
+        filename="bad.jpg",
+        nickname="Cy",
+    ).json()
+    deleted = upload_photo(client, event_id, (10, 11, 12), "d.jpg", "Dee")
+    assert client.post(
+        f"/api/v1/admin/events/{event_id}/uploads/{deleted['id']}/delete"
+    ).status_code == 200
+
+    resp = client.get(f"/api/v1/admin/events/{event_id}/export.zip")
+    assert resp.status_code == 200, resp.text[:300]
+    assert resp.headers["content-type"].startswith("application/zip")
+    assert resp.headers["content-disposition"] == (
+        f'attachment; filename="afterglow-{event_id}.zip"'
+    )
+    archive = zipfile.ZipFile(io.BytesIO(resp.content))
+    names = set(archive.namelist())
+    expected = {
+        f"Alex/{alex1['id']}_a.jpg",
+        f"Alex/{alex2['id']}_b.jpg",
+        f"Bea/{bea['id']}_b.jpg",
+    }
+    assert names == expected
+    # Exact original bytes (active originals, not variants) are inside.
+    for upload, arcname in (
+        (alex1, f"Alex/{alex1['id']}_a.jpg"),
+        (alex2, f"Alex/{alex2['id']}_b.jpg"),
+        (bea, f"Bea/{bea['id']}_b.jpg"),
+    ):
+        row = db.get_upload(upload["id"])
+        assert archive.read(arcname) == (settings.data_dir / row["stored_path"]).read_bytes()
+    assert all(not n.startswith("Cy/") and not n.startswith("Dee/") for n in names)
+    assert all("bad.jpg" not in n for n in names)
+
+    # Empty events (or only deleted ones) answer unified 404 not_found.
+    empty = create_event_api(client, "Empty Zip")
+    no_files = client.get(f"/api/v1/admin/events/{empty['id']}/export.zip")
+    assert no_files.status_code == 404
+    assert no_files.json()["error"]["code"] == "not_found"
+    only_deleted = create_event_api(client, "Only Deleted")
+    d = upload_photo(client, only_deleted["id"])
+    client.post(
+        f"/api/v1/admin/events/{only_deleted['id']}/uploads/{d['id']}/delete"
+    )
+    assert client.get(
+        f"/api/v1/admin/events/{only_deleted['id']}/export.zip"
+    ).status_code == 404
+    assert client.get("/api/v1/admin/events/missing/export.zip").status_code == 404
+    anon = TestClient(create_app(settings))
+    assert anon.get(f"/api/v1/admin/events/{event_id}/export.zip").status_code == 401
+
+
+def test_export_zip_streams_many_files(env):
+    client, settings = env
+    api_login(client)
+    event = create_event_api(client, "Big Zip")
+    event_id = event["id"]
+    db = Database(settings.db_path)
+    payload = jpeg_bytes((90, 90, 90))
+    for index in range(55):
+        label = f"User{index % 4}"
+        rel = f"events/{event_id}/uploads/{label}/{index}.jpg"
+        path = settings.data_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload + bytes([index]))
+        db.add_upload(
+            event_id=event_id,
+            uploader_label=label,
+            original_filename=f"photo{index}.jpg",
+            stored_path=rel,
+            size_bytes=len(payload) + 1,
+            content_type="image/jpeg",
+            sha256=f"sha{index}",
+            kind="photo",
+            task_state="done",
+            status="active",
+        )
+
+    with client.stream(
+        "GET", f"/api/v1/admin/events/{event_id}/export.zip"
+    ) as resp:
+        assert resp.status_code == 200
+        assert "content-length" not in resp.headers
+        body = b"".join(resp.iter_bytes())
+    archive = zipfile.ZipFile(io.BytesIO(body))
+    assert len(archive.namelist()) == 55
+    assert all("/" in name for name in archive.namelist())
+    assert archive.testzip() is None
