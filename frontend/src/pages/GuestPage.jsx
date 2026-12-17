@@ -24,6 +24,7 @@ import {
   errorMessage,
   formatDuration,
   formatShortTime,
+  gridImageSrcSet,
   gridImageUrl,
   initials,
   isRecentUpload,
@@ -104,9 +105,12 @@ export default function GuestPage({ eventId }) {
   const [postingMessage, setPostingMessage] = useState(false);
   const [messageError, setMessageError] = useState("");
   const [justPostedId, setJustPostedId] = useState(null);
+  const [pendingUploads, setPendingUploads] = useState([]);
 
   const mountedRef = useRef(true);
   const maxIdRef = useRef(0);
+  const sinceCursorRef = useRef("1970-01-01T00:00:00Z|0");
+  const ownPendingIdsRef = useRef(new Set());
   const maxMessageIdRef = useRef(0);
   const pollingRef = useRef(false);
   const messagesPollingRef = useRef(false);
@@ -132,10 +136,14 @@ export default function GuestPage({ eventId }) {
       flashTimersRef.current.clear();
       setNewIds(new Set());
       try {
-        const rows = await guestGetAllGallery(eventId, {
+        const page = await guestGetAllGallery(eventId, {
           uploader: uploader === "all" ? undefined : uploader,
         });
+        const rows = Array.isArray(page) ? page : page.uploads || [];
         if (!mountedRef.current) return;
+        if (!Array.isArray(page) && page.next_since) {
+          sinceCursorRef.current = page.next_since;
+        }
         const sorted = [...rows].sort((a, b) => b.id - a.id);
         maxIdRef.current = sorted.reduce(
           (max, row) => Math.max(max, row.id),
@@ -350,12 +358,15 @@ export default function GuestPage({ eventId }) {
     if (pollingRef.current) return;
     pollingRef.current = true;
     try {
-      const since = maxIdRef.current;
-      const rows = await guestGetGallerySince(
+      const page = await guestGetGallerySince(
         eventId,
-        since,
+        sinceCursorRef.current,
         filterUploader === "all" ? undefined : filterUploader
       );
+      const rows = Array.isArray(page) ? page : page.uploads || [];
+      if (!Array.isArray(page) && page.next_since) {
+        sinceCursorRef.current = page.next_since;
+      }
       if (!mountedRef.current) return;
       if (rows.length) {
         const sortedNew = [...rows].sort((a, b) => b.id - a.id);
@@ -363,13 +374,29 @@ export default function GuestPage({ eventId }) {
           maxIdRef.current,
           ...sortedNew.map((row) => row.id)
         );
-        // v1.2 merge rule: insert in place only when the guest is near the
-        // top; while scrolled down keep their reading position and offer a
-        // floating "有新照片" button.
-        if (typeof window === "undefined" || window.scrollY <= 120) {
-          appendGalleryRows(sortedNew);
-        } else {
-          addPendingRows(sortedNew);
+        const ownReady = sortedNew.filter((row) =>
+          ownPendingIdsRef.current.has(row.id)
+        );
+        if (ownReady.length) {
+          for (const row of ownReady) ownPendingIdsRef.current.delete(row.id);
+          const readyIds = new Set(ownReady.map((row) => row.id));
+          setPendingUploads((previous) =>
+            previous.filter((entry) => !readyIds.has(entry.upload.id))
+          );
+          appendGalleryRows(ownReady);
+        }
+        const others = sortedNew.filter(
+          (row) => !ownPendingIdsRef.current.has(row.id) && !ownReady.some((own) => own.id === row.id)
+        );
+        if (others.length) {
+          // v1.2 merge rule: insert in place only when the guest is near the
+          // top; while scrolled down keep their reading position and offer a
+          // floating "有新照片" button.
+          if (typeof window === "undefined" || window.scrollY <= 120) {
+            appendGalleryRows(others);
+          } else {
+            addPendingRows(others);
+          }
         }
       }
       setLiveWarning(false);
@@ -529,6 +556,41 @@ export default function GuestPage({ eventId }) {
     }
   };
 
+  const focusNickname = useCallback(() => {
+    scrollToId("upload");
+    window.setTimeout(() => {
+      const input = document.getElementById("nickname");
+      if (input) input.focus();
+    }, 200);
+  }, []);
+
+  const handleUploadStarted = useCallback((upload, { previewUrl } = {}) => {
+    if (!upload || upload.id == null) return;
+    ownPendingIdsRef.current.add(upload.id);
+    setPendingUploads((previous) => {
+      if (previous.some((entry) => entry.upload.id === upload.id)) return previous;
+      return [
+        ...previous,
+        { upload, previewUrl: previewUrl || null, failed: false },
+      ];
+    });
+  }, []);
+
+  const handleUploadFailed = useCallback((uploadId) => {
+    setPendingUploads((previous) =>
+      previous.map((entry) =>
+        entry.upload.id === uploadId ? { ...entry, failed: true } : entry
+      )
+    );
+  }, []);
+
+  const dismissPendingUpload = useCallback((uploadId) => {
+    ownPendingIdsRef.current.delete(uploadId);
+    setPendingUploads((previous) =>
+      previous.filter((entry) => entry.upload.id !== uploadId)
+    );
+  }, []);
+
   const handleCopyShareLink = async () => {
     try {
       const activityUrl = `${window.location.origin}/e/${encodeURIComponent(eventId)}`;
@@ -563,11 +625,14 @@ export default function GuestPage({ eventId }) {
 
   const filtered = useMemo(
     () =>
-      gallery.filter(
-        (upload) =>
-          (filterType === "all" || upload.kind === filterType) &&
-          (!onlyFeatured || upload.featured)
-      ),
+      gallery.filter((upload) => {
+        const typeMatch =
+          filterType === "all" ||
+          (filterType === "photo" &&
+            (upload.kind === "photo" || upload.kind === "live")) ||
+          upload.kind === filterType;
+        return typeMatch && (!onlyFeatured || upload.featured);
+      }),
     [gallery, filterType, onlyFeatured]
   );
 
@@ -581,6 +646,25 @@ export default function GuestPage({ eventId }) {
       orderId: upload.id,
       featured: Boolean(upload.featured),
     }));
+    const visiblePending = pendingUploads
+      .filter(
+        (entry) =>
+          !gallery.some((row) => row.id === entry.upload.id) &&
+          !(onlyFeatured && !entry.upload.featured) &&
+          (filterType === "all" ||
+            (filterType === "photo" && entry.upload.kind !== "video") ||
+            entry.upload.kind === filterType) &&
+          (filterUploader === "all" ||
+            (entry.upload.uploader_label || "guest") === filterUploader)
+      )
+      .map((entry) => ({
+        kind: "pending",
+        key: `p-${entry.upload.id}`,
+        pending: entry,
+        createdAt: entry.upload.created_at,
+        orderId: entry.upload.id,
+        featured: false,
+      }));
     const includeMessages = filterType === "all" && !onlyFeatured;
     const messageItems = includeMessages
       ? messages
@@ -598,14 +682,14 @@ export default function GuestPage({ eventId }) {
             featured: false,
           }))
       : [];
-    return [...uploadItems, ...messageItems].sort((a, b) => {
+    return [...uploadItems, ...messageItems, ...visiblePending].sort((a, b) => {
       if (a.featured !== b.featured) return a.featured ? -1 : 1;
       const ta = new Date(a.createdAt).getTime() || 0;
       const tb = new Date(b.createdAt).getTime() || 0;
       if (tb !== ta) return tb - ta;
       return (b.orderId || 0) - (a.orderId || 0);
     });
-  }, [filtered, messages, filterType, onlyFeatured, filterUploader]);
+  }, [filtered, messages, filterType, onlyFeatured, filterUploader, pendingUploads, gallery]);
 
   const selectUploader = useCallback(
     (name) => {
@@ -794,9 +878,14 @@ export default function GuestPage({ eventId }) {
         <UploadPanel
           eventId={eventId}
           uploadOpen={writable}
+          stripMetadata={info.strip_metadata !== false}
           nickname={nickname}
           onNicknameChange={updateNickname}
+          onUploadStarted={handleUploadStarted}
+          onUploadFailed={handleUploadFailed}
           onUploaded={() => {
+            // Keep the placeholder id until pollNew sees the active row and
+            // replaces the pending card in place (never the floating button).
             if (galleryState === "ready") pollNew();
           }}
           onViewMine={(label, uploadId) => {
@@ -818,34 +907,46 @@ export default function GuestPage({ eventId }) {
               <h2>活动画廊</h2>
               <p className="lead">
                 每张照片与大屏同步上墙，留言也在这里直接上墙；点击可看大图或播放视频预览。
-                我们已在发布前剥离 GPS 与设备元数据。
+                {info.strip_metadata !== false
+                  ? "我们已在发布前剥离 GPS 与设备元数据。"
+                  : "照片按上传原样发布。"}
               </p>
             </div>
             <span className="secure-chip">
               <IconShield width="14" height="14" />
-              隐私默认剥离
+              {info.strip_metadata !== false ? "隐私默认剥离" : "照片按原样发布"}
             </span>
           </div>
 
-          {writable ? (
-            <form className="message-composer" onSubmit={handlePostMessage}>
+          {!info.archived ? (
+            <form className={`message-composer ${writable ? "" : "readonly"}`} onSubmit={handlePostMessage}>
               <div className="composer-head">
                 <h3>留言墙</h3>
                 <span className="muted small-note">直接上墙 · 主持人事后可整理</span>
               </div>
-              <div className="composer-row">
-                <div className="field composer-nick">
-                  <label htmlFor="message-nickname">昵称</label>
-                  <input
-                    id="message-nickname"
-                    type="text"
-                    maxLength={40}
-                    value={nickname}
-                    onChange={(event) => updateNickname(event.target.value)}
-                    placeholder="guest"
-                    autoComplete="off"
-                  />
+              {writable ? (
+                <div className="composer-identity">
+                  <span>以「{nickname.trim() || "guest"}」留言</span>
+                  <button type="button" className="mini-link" onClick={focusNickname}>
+                    修改
+                  </button>
                 </div>
+              ) : null}
+              <div className="composer-row">
+                {!writable ? (
+                  <div className="field composer-nick">
+                    <label htmlFor="message-nickname">你的昵称（照片和留言都用它）</label>
+                    <input
+                      id="message-nickname"
+                      type="text"
+                      maxLength={40}
+                      value={nickname}
+                      onChange={(event) => updateNickname(event.target.value)}
+                      placeholder="guest"
+                      autoComplete="off"
+                    />
+                  </div>
+                ) : null}
                 <div className="field composer-body">
                   <label htmlFor="message-body">写一句留言</label>
                   <textarea
@@ -853,17 +954,18 @@ export default function GuestPage({ eventId }) {
                     rows={2}
                     maxLength={500}
                     value={messageBody}
+                    disabled={!writable}
                     onChange={(event) => {
                       setMessageBody(event.target.value);
                       if (messageError) setMessageError("");
                     }}
-                    placeholder="想对大家说的话…（1–500 字）"
+                    placeholder={writable ? "想对大家说的话…（1–500 字）" : "上传已截止，留言暂不可发送"}
                   />
                 </div>
                 <button
                   type="submit"
                   className="btn btn-main composer-send"
-                  disabled={postingMessage}
+                  disabled={postingMessage || !writable}
                 >
                   {postingMessage ? "发送中…" : "发送留言"}
                 </button>
@@ -981,6 +1083,44 @@ export default function GuestPage({ eventId }) {
           ) : timeline.length ? (
             <div className="masonry">
               {timeline.map((item) => {
+                if (item.kind === "pending") {
+                  const entry = item.pending;
+                  const pendingUpload = entry.upload;
+                  return (
+                    <article
+                      key={item.key}
+                      data-pending-upload-id={pendingUpload.id}
+                      className={`card pending-card ${entry.failed ? "failed" : ""}`}
+                    >
+                      <div className="card-media pending-media">
+                        {entry.previewUrl ? (
+                          <img src={entry.previewUrl} alt="上传处理中" />
+                        ) : (
+                          <div className="card-placeholder">
+                            <IconImage width="30" height="30" />
+                          </div>
+                        )}
+                        <span className="pending-status">
+                          {entry.failed ? "处理失败" : "上传处理中…"}
+                        </span>
+                        {entry.failed ? (
+                          <button
+                            type="button"
+                            className="pending-close"
+                            aria-label="关闭失败占位"
+                            onClick={() => dismissPendingUpload(pendingUpload.id)}
+                          >
+                            关闭
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className="meta">
+                        <span className="by">{pendingUpload.uploader_label || "guest"}</span>
+                        <span className="tm">{entry.failed ? "可重新上传" : "就绪后自动上墙"}</span>
+                      </div>
+                    </article>
+                  );
+                }
                 if (item.kind === "message") {
                   const message = item.message;
                   const author = message.author_label || "guest";
@@ -1010,7 +1150,9 @@ export default function GuestPage({ eventId }) {
                 const index = item.lightboxIndex;
                 const uploader = upload.uploader_label || "guest";
                 const isVideo = upload.kind === "video";
+                const isLive = upload.kind === "live";
                 const imageUrl = gridImageUrl(upload);
+                const imageSrcSet = gridImageSrcSet(upload);
                 const isNew = newIds.has(upload.id);
                 const showRecent = isNew || isRecentUpload(upload);
                 return (
@@ -1033,7 +1175,9 @@ export default function GuestPage({ eventId }) {
                       {imageUrl ? (
                         <img
                           src={imageUrl}
-                          alt={`${uploader} 上传的${isVideo ? "视频封面" : "照片"}`}
+                          srcSet={imageSrcSet || undefined}
+                          sizes="(max-width: 640px) 45vw, (max-width: 1000px) 30vw, 280px"
+                          alt={`${uploader} 上传的${isVideo ? "视频封面" : isLive ? "实况照片" : "照片"}`}
                           loading="lazy"
                         />
                       ) : (
@@ -1043,6 +1187,9 @@ export default function GuestPage({ eventId }) {
                       )}
                       {upload.featured ? (
                         <span className="badge featured-badge">精选</span>
+                      ) : null}
+                      {isLive ? (
+                        <span className="badge live-badge">实况</span>
                       ) : null}
                       {showRecent ? (
                         <span className={`badge new-badge ${upload.featured ? "with-featured" : ""}`}>
@@ -1113,7 +1260,11 @@ export default function GuestPage({ eventId }) {
 
       <footer className="guest-foot">
         <div className="fzh">追 忆 · A F T E R G L O W</div>
-        <p>自托管 · 照片发布前自动剥离 GPS 与设备元数据 · 原文件仅主持人可下载</p>
+        <p>
+          {info.strip_metadata !== false
+            ? "自托管 · 照片发布前自动剥离 GPS 与设备元数据 · 原文件仅主持人可下载"
+            : "自托管 · 照片按原样发布 · 原文件仅主持人可下载"}
+        </p>
       </footer>
 
       {pendingNew.length ? (
@@ -1129,6 +1280,7 @@ export default function GuestPage({ eventId }) {
       <Lightbox
         uploads={filtered}
         index={lightboxIndex}
+        stripMetadata={info.strip_metadata !== false}
         onIndexChange={setLightboxIndex}
         onClose={() => setLightboxIndex(null)}
       />

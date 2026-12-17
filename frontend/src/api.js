@@ -73,8 +73,8 @@ export function adminListEvents() {
   return apiRequest("/api/v1/admin/events");
 }
 
-export function adminCreateEvent(name, passcode = "") {
-  const body = { name };
+export function adminCreateEvent(name, passcode = "", stripMetadata = true) {
+  const body = { name, strip_metadata: Boolean(stripMetadata) };
   if (passcode) body.passcode = passcode;
   return apiRequest("/api/v1/admin/events", { method: "POST", json: body });
 }
@@ -220,31 +220,38 @@ export async function guestGetGallery(
 export async function guestGetAllGallery(eventId, { uploader } = {}) {
   const all = [];
   let cursor = null;
+  let nextSince = null;
   for (let guard = 0; guard < 200; guard += 1) {
     const page = await guestGetGallery(eventId, { cursor, limit: 200, uploader });
     all.push(...(page.uploads || []));
+    if (!nextSince && page.next_since) nextSince = page.next_since;
     cursor = page.next_cursor;
     if (cursor === null || cursor === undefined) break;
   }
-  return all;
+  return { uploads: all, next_since: nextSince };
 }
 
 export async function guestGetGallerySince(eventId, since, uploader) {
   const all = [];
-  // Contract v1.2: cursor and since are mutually exclusive; since wins.
-  // For incremental pagination feed each page's next_cursor back as since.
-  let sinceBound = since;
+  // Contract v1.4: since is an opaque ready_at|id cursor returned as
+  // next_since; the frontend only echoes it back without parsing.
+  let bound = since;
+  let nextSince = since;
   for (let guard = 0; guard < 50; guard += 1) {
     const page = await guestGetGallery(eventId, {
-      since: sinceBound,
+      since: bound || undefined,
       limit: 200,
       uploader,
     });
-    all.push(...(page.uploads || []));
-    if (page.next_cursor === null || page.next_cursor === undefined) break;
-    sinceBound = page.next_cursor;
+    const rows = page.uploads || [];
+    all.push(...rows);
+    nextSince = page.next_since || bound;
+    if (!rows.length) break;
+    if (!nextSince || nextSince === bound) break;
+    bound = nextSince;
+    if (rows.length < 200) break;
   }
-  return all;
+  return { uploads: all, next_since: nextSince };
 }
 
 export function guestUploadInit(eventId, { filename, total_size, nickname }) {
@@ -257,17 +264,6 @@ export function guestUploadInit(eventId, { filename, total_size, nickname }) {
 export function guestUploadSession(eventId, sessionId) {
   return apiRequest(
     `/api/v1/events/${encodeURIComponent(eventId)}/uploads/${encodeURIComponent(sessionId)}`
-  );
-}
-
-export function guestUploadChunk(eventId, sessionId, index, blob) {
-  return apiRequest(
-    `/api/v1/events/${encodeURIComponent(eventId)}/uploads/${encodeURIComponent(sessionId)}/chunks/${index}`,
-    {
-      method: "PUT",
-      body: blob,
-      headers: { "Content-Type": "application/octet-stream" },
-    }
   );
 }
 

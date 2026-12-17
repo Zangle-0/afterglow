@@ -14,11 +14,12 @@ function previewKind(file) {
   return "file";
 }
 
-function processingHint(item) {
-  if (!item) return "生成缩略图 · 剥离 GPS…";
+function processingHint(item, stripMetadata = true) {
+  const suffix = stripMetadata ? " · 剥离 GPS…" : "…";
+  if (!item) return "生成缩略图" + suffix;
   if (item.kind === "video") return "转 720p 预览…";
-  if (PHOTO_EXT.test(item.name)) return "HEIC 转码 · 剥离 GPS…";
-  return "生成缩略图 · 剥离 GPS…";
+  if (PHOTO_EXT.test(item.name)) return "HEIC 转码" + suffix;
+  return "生成缩略图" + suffix;
 }
 
 function statusLabel(item) {
@@ -41,7 +42,10 @@ function statusLabel(item) {
 export default function UploadPanel({
   eventId,
   uploadOpen,
+  stripMetadata = true,
   onUploaded,
+  onUploadStarted,
+  onUploadFailed,
   onViewMine,
   onUploadsClosed,
   nickname: controlledNickname,
@@ -65,8 +69,20 @@ export default function UploadPanel({
   const nextIdRef = useRef(0);
   const previewUrlsRef = useRef([]);
   const mountedRef = useRef(true);
-  const callbacksRef = useRef({ onUploaded, onViewMine, onUploadsClosed });
-  callbacksRef.current = { onUploaded, onViewMine, onUploadsClosed };
+  const callbacksRef = useRef({
+    onUploaded,
+    onUploadStarted,
+    onUploadFailed,
+    onViewMine,
+    onUploadsClosed,
+  });
+  callbacksRef.current = {
+    onUploaded,
+    onUploadStarted,
+    onUploadFailed,
+    onViewMine,
+    onUploadsClosed,
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -102,7 +118,7 @@ export default function UploadPanel({
             detail:
               data.task_state === "queued"
                 ? "排队处理中…"
-                : processingHint(current),
+                : processingHint(current, stripMetadata),
           });
         } catch (err) {
           // Guest status is anti-enumerating: failed and deleted both
@@ -123,7 +139,7 @@ export default function UploadPanel({
       }
       return { status: "failed", reason: "timeout" };
     },
-    [eventId, updateItem]
+    [eventId, updateItem, stripMetadata]
   );
 
   const runItem = useCallback(
@@ -159,9 +175,12 @@ export default function UploadPanel({
         updateItem(id, {
           status: "processing",
           progress: 100,
-          detail: processingHint(current),
+          detail: processingHint(current, stripMetadata),
           uploadId: upload.id,
           uploaderLabel: upload.uploader_label || item.nickname.trim() || "guest",
+        });
+        callbacksRef.current.onUploadStarted?.(upload, {
+          previewUrl: item.previewUrl,
         });
         const result = await pollUpload(id, upload.id);
         if (!mountedRef.current || result.status === "cancelled") return;
@@ -173,6 +192,7 @@ export default function UploadPanel({
           });
           callbacksRef.current.onUploaded?.(upload);
         } else {
+          callbacksRef.current.onUploadFailed?.(upload.id, result.reason);
           updateItem(id, {
             status: "failed",
             detail:
@@ -196,7 +216,7 @@ export default function UploadPanel({
         });
       }
     },
-    [eventId, pollUpload, updateItem]
+    [eventId, pollUpload, updateItem, stripMetadata]
   );
 
   const drainQueue = useCallback(
@@ -342,7 +362,7 @@ export default function UploadPanel({
 
       <div className="upload-grid">
         <div className="field">
-          <label htmlFor="nickname">你的昵称（会显示在照片下）</label>
+          <label htmlFor="nickname">你的昵称（照片和留言都用它）</label>
           <input
             id="nickname"
             type="text"

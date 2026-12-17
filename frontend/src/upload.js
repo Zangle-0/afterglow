@@ -1,17 +1,18 @@
 import {
-  guestUploadChunk,
+  ApiError,
   guestUploadComplete,
   guestUploadInit,
   guestUploadSession,
 } from "./api.js";
 import { sleep } from "./utils.js";
 
-// One initial attempt plus 3 automatic retries with increasing backoff.
-const MAX_RETRIES = 3;
+// D-2: one initial attempt + up to 5 automatic retries (backoff 1/2/4/8/16s).
+const MAX_RETRIES = 5;
 const CHUNK_ATTEMPTS = 1 + MAX_RETRIES;
+const STALL_TIMEOUT_MS = 20000;
 
 function retryDelay(retryIndex) {
-  return 500 * 2 ** (retryIndex - 1);
+  return 1000 * 2 ** (retryIndex - 1);
 }
 
 function isRetryable(err) {
@@ -40,6 +41,131 @@ function writeSessionId(key, sessionId) {
   }
 }
 
+function parseXhrJson(xhr) {
+  if (xhr.status === 204) return null;
+  const text = xhr.responseText;
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { message: text };
+  }
+}
+
+function xhrError(xhr) {
+  const data = parseXhrJson(xhr);
+  const error = data && data.error ? data.error : null;
+  return new ApiError(
+    xhr.status,
+    error && error.code ? error.code : "request_failed",
+    error && error.message
+      ? error.message
+      : data && data.message
+        ? data.message
+        : `HTTP ${xhr.status}`,
+    error || data
+  );
+}
+
+/**
+ * D-2 chunk PUT via XMLHttpRequest: reports upload progress and aborts a
+ * stalled chunk after 20 seconds without a progress event. 4xx business
+ * errors are rejected immediately and are not retried by the caller.
+ */
+export function putChunkXhr(
+  eventId,
+  sessionId,
+  index,
+  blob,
+  { onProgress, onStall, stallMs = STALL_TIMEOUT_MS } = {}
+) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+    let stallTimer = null;
+
+    function clearStall() {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    }
+
+    function armStall() {
+      clearStall();
+      stallTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        clearStall();
+        if (onStall) onStall();
+        try {
+          xhr.abort();
+        } catch {
+          // ignore abort failure
+        }
+        reject(
+          new ApiError(0, "upload_stalled", "连接中断，正在自动重试")
+        );
+      }, stallMs);
+    }
+
+    function succeed(payload) {
+      if (settled) return;
+      settled = true;
+      clearStall();
+      resolve(payload);
+    }
+
+    function fail(err) {
+      if (settled) return;
+      settled = true;
+      clearStall();
+      reject(err);
+    }
+
+    xhr.open(
+      "PUT",
+      `/api/v1/events/${encodeURIComponent(eventId)}/uploads/${encodeURIComponent(
+        sessionId
+      )}/chunks/${index}`,
+      true
+    );
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (event) => {
+      if (settled) return;
+      armStall();
+      if (onProgress && event && event.lengthComputable) {
+        onProgress(event.loaded, event.total);
+      }
+    };
+    xhr.upload.onload = () => {
+      // Upload bytes reached the network layer; keep waiting for response
+      // and refresh stall timer on progress/load.
+      if (!settled) armStall();
+    };
+    xhr.onload = () => {
+      if (settled) return;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        succeed(parseXhrJson(xhr));
+      } else {
+        fail(xhrError(xhr));
+      }
+    };
+    xhr.onerror = () =>
+      fail(new ApiError(0, "network_error", "连接中断，正在自动重试"));
+    xhr.onabort = () => {
+      if (!settled) {
+        fail(new ApiError(0, "network_error", "连接中断，正在自动重试"));
+      }
+    };
+    xhr.ontimeout = () =>
+      fail(new ApiError(0, "network_error", "连接中断，正在自动重试"));
+    armStall();
+    xhr.send(blob);
+  });
+}
+
 async function fetchSession(eventId, sessionId) {
   try {
     const data = await guestUploadSession(eventId, sessionId);
@@ -51,24 +177,65 @@ async function fetchSession(eventId, sessionId) {
   }
 }
 
-async function putChunkWithRetry(eventId, sessionId, index, blob, onNotice) {
+async function syncSessionBeforeRetry(eventId, sessionId, received) {
+  try {
+    const info = await fetchSession(eventId, sessionId);
+    if (info.state !== "open") return info;
+    if (Array.isArray(info.received_chunks)) {
+      for (const got of info.received_chunks) received.add(got);
+    }
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+async function putChunkWithRetry(
+  eventId,
+  sessionId,
+  index,
+  blob,
+  onNotice,
+  progressOptions = {}
+) {
   let lastError = null;
   for (let attempt = 1; attempt <= CHUNK_ATTEMPTS; attempt += 1) {
     try {
-      return await guestUploadChunk(eventId, sessionId, index, blob);
+      if (progressOptions.onChunkProgress) progressOptions.onChunkProgress(0);
+      return await putChunkXhr(eventId, sessionId, index, blob, {
+        onProgress: progressOptions.onChunkProgress,
+      });
     } catch (err) {
       lastError = err;
       if (!isRetryable(err)) throw err;
-      const retryIndex = attempt;
-      if (attempt < CHUNK_ATTEMPTS) {
-        if (onNotice) {
-          onNotice(
-            `网络波动，自动重试分片 ${index + 1}（第 ${retryIndex}/${MAX_RETRIES} 次）…`
-          );
+      if (attempt >= CHUNK_ATTEMPTS) break;
+      if (onNotice) {
+        onNotice(
+          `连接中断，已自动重试分片 ${index + 1}（第 ${attempt}/${MAX_RETRIES} 次）…`
+        );
+      }
+      await sleep(retryDelay(attempt));
+      if (progressOptions.received) {
+        const info = await syncSessionBeforeRetry(
+          eventId,
+          sessionId,
+          progressOptions.received
+        );
+        if (info && info.state === "open" && info.received_chunks) {
+          if (progressOptions.onSynced) progressOptions.onSynced();
+          if (progressOptions.received.has(index)) {
+            return { received_chunks: info.received_chunks };
+          }
         }
-        await sleep(retryDelay(retryIndex));
       }
     }
+  }
+  if (lastError && lastError.code === "upload_stalled") {
+    throw new ApiError(
+      0,
+      "network_error",
+      "连接中断，已自动重试多次，上传未完成"
+    );
   }
   throw lastError || new Error("network error");
 }
@@ -101,13 +268,35 @@ async function completeWithMissingRetry(
   onProgress,
   onNotice
 ) {
+  const totalChunks = Math.max(Math.ceil(file.size / chunkSize), 1);
   const uploadMissing = async (missing) => {
     const ordered = [...missing].sort((a, b) => a - b);
-    const totalChunks = Math.max(Math.ceil(file.size / chunkSize), 1);
     for (const index of ordered) {
       const start = index * chunkSize;
       const blob = file.slice(start, Math.min(file.size, start + chunkSize));
-      const data = await putChunkWithRetry(eventId, sessionId, index, blob, onNotice);
+      const data = await putChunkWithRetry(
+        eventId,
+        sessionId,
+        index,
+        blob,
+        onNotice,
+        {
+          received,
+          onChunkProgress: (loaded) =>
+            onProgress &&
+            onProgress(
+              Math.min(
+                (received.size * chunkSize + loaded) / Math.max(file.size, 1),
+                1
+              )
+            ),
+          onSynced: () => {
+            if (onProgress) {
+              onProgress(Math.min(received.size / totalChunks, 1));
+            }
+          },
+        }
+      );
       for (const got of data.received_chunks || [index]) received.add(got);
       if (onProgress) onProgress(Math.min(received.size / totalChunks, 1));
     }
@@ -130,6 +319,7 @@ async function completeWithMissingRetry(
  * A session id is remembered in localStorage keyed by event + file identity.
  * On reload the session status is queried first, already-received chunks are
  * skipped, and an expired/closed session is restarted with a clear notice.
+ * Chunk size always comes from the session (supports legacy 4MB sessions).
  */
 export async function uploadFileWithResume({
   eventId,
@@ -185,28 +375,55 @@ export async function uploadFileWithResume({
           state: "open",
         };
       }
-      const chunkSize = Number(info.chunk_size || initData?.chunk_size || 4194304);
+      const chunkSize = Number(
+        info.chunk_size || initData?.chunk_size || 1048576
+      );
       const totalChunks = Math.ceil(file.size / chunkSize);
       const received = new Set(info.received_chunks || []);
-      if (onProgress) {
-        onProgress(totalChunks ? Math.min(received.size / totalChunks, 1) : 0);
-      }
+      let maxReported = -1;
+      const reportProgress = (value) => {
+        if (!onProgress) return;
+        const bounded = Math.min(Math.max(value, 0), 1);
+        if (bounded > maxReported) {
+          maxReported = bounded;
+          onProgress(bounded);
+        }
+      };
+      const emitProgress = (index, loaded) => {
+        const base = Math.min(received.size * chunkSize, file.size);
+        const inFlight = received.has(index) ? 0 : loaded || 0;
+        reportProgress((base + inFlight) / Math.max(file.size, 1));
+      };
+      reportProgress(totalChunks ? received.size / totalChunks : 0);
       for (let index = 0; index < totalChunks; index += 1) {
         if (received.has(index)) continue;
         const start = index * chunkSize;
         const blob = file.slice(start, Math.min(file.size, start + chunkSize));
-        const data = await putChunkWithRetry(eventId, sessionId, index, blob, onNotice);
+        const data = await putChunkWithRetry(
+          eventId,
+          sessionId,
+          index,
+          blob,
+          onNotice,
+          {
+            received,
+            onChunkProgress: (loaded) => emitProgress(index, loaded),
+            onSynced: () => {
+              reportProgress(received.size / Math.max(totalChunks, 1));
+            },
+          }
+        );
         for (const got of data.received_chunks || [index]) received.add(got);
-        if (onProgress) onProgress(Math.min(received.size / Math.max(totalChunks, 1), 1));
+        reportProgress(received.size / Math.max(totalChunks, 1));
       }
-      if (totalChunks === 0 && onProgress) onProgress(1);
+      if (totalChunks === 0) reportProgress(1);
       const upload = await completeWithMissingRetry(
         eventId,
         sessionId,
         file,
         chunkSize,
         received,
-        onProgress,
+        reportProgress,
         onNotice
       );
       writeSessionId(key, null);

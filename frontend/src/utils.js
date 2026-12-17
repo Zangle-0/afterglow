@@ -100,11 +100,25 @@ export function mediaFor(upload, kind) {
 
 export function gridImageUrl(upload) {
   if (!upload) return null;
-  // Gallery grid: medium for photos, poster_thumb cover for videos + play badge.
+  // Gallery grid: thumb for photos/live, poster_thumb for videos + play badge.
   if (upload.kind === "video") {
     return mediaFor(upload, "poster_thumb") || mediaFor(upload, "poster") || null;
   }
-  return mediaFor(upload, "medium") || mediaFor(upload, "thumb") || null;
+  return mediaFor(upload, "thumb") || mediaFor(upload, "medium") || null;
+}
+
+export function gridImageSrcSet(upload) {
+  if (!upload) return null;
+  if (upload.kind === "video") {
+    const thumb = mediaFor(upload, "poster_thumb");
+    const poster = mediaFor(upload, "poster");
+    if (thumb && poster) return `${thumb} 480w, ${poster} 1280w`;
+    return null;
+  }
+  const thumb = mediaFor(upload, "thumb");
+  const medium = mediaFor(upload, "medium");
+  if (thumb && medium) return `${thumb} 480w, ${medium} 1280w`;
+  return null;
 }
 
 export function hostThumbUrl(upload) {
@@ -116,19 +130,44 @@ export function hostThumbUrl(upload) {
   return mediaFor(upload, "thumb") || mediaFor(upload, "medium") || null;
 }
 
-export function lightboxImageUrl(upload) {
+export function lightboxPlaceholderUrl(upload) {
   if (!upload) return null;
-  return (
-    mediaFor(upload, "publish") ||
-    mediaFor(upload, "medium") ||
-    mediaFor(upload, "preview") ||
-    null
-  );
+  if (upload.kind === "video") {
+    return mediaFor(upload, "poster") || mediaFor(upload, "poster_thumb") || null;
+  }
+  return mediaFor(upload, "medium") || mediaFor(upload, "large") || mediaFor(upload, "thumb") || null;
+}
+
+export function lightboxFullUrl(upload) {
+  if (!upload) return null;
+  if (upload.kind === "video") {
+    return mediaFor(upload, "poster") || mediaFor(upload, "poster_thumb") || null;
+  }
+  return mediaFor(upload, "large") || mediaFor(upload, "medium") || mediaFor(upload, "thumb") || null;
+}
+
+export function lightboxImageUrl(upload) {
+  return lightboxPlaceholderUrl(upload);
 }
 
 export function screenImageUrl(upload) {
   if (!upload) return null;
-  return mediaFor(upload, "publish") || mediaFor(upload, "medium") || null;
+  return mediaFor(upload, "large") || mediaFor(upload, "medium") || mediaFor(upload, "thumb") || null;
+}
+
+export function guestShareInfo(eventId, guestUrls, origin = window.location.origin) {
+  const base = (origin || "").replace(/\/+$/, "");
+  const value = `${base}/e/${encodeURIComponent(eventId)}`;
+  let label = "局域网";
+  const publicUrl = guestUrls && guestUrls.public ? guestUrls.public : "";
+  if (publicUrl) {
+    try {
+      if (new URL(publicUrl).host === new URL(base).host) label = "公网";
+    } catch {
+      // malformed public URL falls back to LAN label
+    }
+  }
+  return { value, label };
 }
 
 export function aspectRatio(upload) {

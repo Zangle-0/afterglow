@@ -49,6 +49,7 @@ import {
   formatBytes,
   formatDateTime,
   formatShortTime,
+  guestShareInfo,
   hostThumbUrl,
   initials,
   mediaFor,
@@ -133,14 +134,16 @@ function EventListView({
   const { navigate } = useRouter();
   const [name, setName] = useState("");
   const [passcode, setPasscode] = useState("");
+  const [stripMetadata, setStripMetadata] = useState(true);
 
   const submit = async (event) => {
     event.preventDefault();
     if (!name.trim()) return;
-    const created = await onCreate(name.trim(), passcode.trim());
+    const created = await onCreate(name.trim(), passcode.trim(), stripMetadata);
     if (created) {
       setName("");
       setPasscode("");
+      setStripMetadata(true);
     }
   };
 
@@ -198,6 +201,19 @@ function EventListView({
               placeholder="留空表示扫码直进，无需口令"
               autoComplete="off"
             />
+          </div>
+          <div className="field create-strip-field">
+            <label htmlFor="event-strip-metadata">剥离照片 GPS 与设备元数据</label>
+            <label className="check-row" htmlFor="event-strip-metadata">
+              <input
+                id="event-strip-metadata"
+                type="checkbox"
+                checked={stripMetadata}
+                onChange={(event) => setStripMetadata(event.target.checked)}
+              />
+              <span>开启（默认）</span>
+            </label>
+            <span className="muted small-note">创建后不可更改。</span>
           </div>
           <div className="create-actions">
             <button type="submit" className="btn btn-main" disabled={creating}>
@@ -895,8 +911,7 @@ function EventDetailView({
   if (!detail) return null;
 
   const guestUrls = detail.guest_urls || {};
-  const lanUrl = guestUrls.lan || "";
-  const publicUrl = guestUrls.public || "";
+  const share = guestShareInfo(eventId, guestUrls);
   const photoCount = Number(
     detail.photo_count ?? uploads.filter((item) => item.status === "active" && item.kind !== "video").length
   );
@@ -995,46 +1010,21 @@ function EventDetailView({
       <div className="host-grid">
         <section className="panel qr-panel">
           <h2>邀请二维码</h2>
-          <p className="pd">局域网与公网两个入口指向同一场活动，扫码即可上传。</p>
-          <div className="qrduo">
+          <p className="pd">宾客扫这个码即可进入活动上传；二维码按当前页面地址生成。</p>
+          <div className="qrduo single">
             <div className="qrbox">
-              <QrCode value={lanUrl} size={300} label="局域网活动二维码" />
-              <b>局域网 · 优先</b>
-              <span>{lanUrl}</span>
+              <QrCode value={share.value} size={300} label={`${share.label}活动二维码`} />
+              <b>{share.label}</b>
+              <span>{share.value}</span>
               <button
                 type="button"
                 className="mini-link copy-link"
-                onClick={() => handleCopy(lanUrl, "局域网链接已复制")}
+                onClick={() => handleCopy(share.value, "活动链接已复制")}
               >
                 <IconCopy width="13" height="13" />
-                复制局域网链接
+                复制链接
               </button>
             </div>
-            {publicUrl ? (
-              <div className="qrbox">
-                <QrCode value={publicUrl} size={300} label="公网活动二维码" />
-                <b>公网 · 备用</b>
-                <span>{publicUrl}</span>
-                <button
-                  type="button"
-                  className="mini-link copy-link"
-                  onClick={() => handleCopy(publicUrl, "公网链接已复制")}
-                >
-                  <IconCopy width="13" height="13" />
-                  复制公网链接
-                </button>
-              </div>
-            ) : (
-              <div className="qrbox qr-missing">
-                <div className="qr-missing-icon">
-                  <IconCopy width="26" height="26" />
-                </div>
-                <b>公网未配置</b>
-                <span>
-                  当前为局域网模式，仅显示局域网二维码。配置 PUBLIC_BASE_URL 后可启用公网通道。
-                </span>
-              </div>
-            )}
           </div>
         </section>
 
@@ -1087,27 +1077,28 @@ function EventDetailView({
               </span>
             </button>
           </div>
+          <div className="switch-row">
+            <div className="st">
+              <b>照片元数据剥离</b>
+              <span>
+                {detail.strip_metadata
+                  ? "已开启：发布前剥离 GPS 与设备元数据。"
+                  : "已关闭：照片按原样发布。"}（创建后不可更改）
+              </span>
+            </div>
+            <span className={`pill ${detail.strip_metadata ? "ok" : "muted"}`}>
+              {detail.strip_metadata ? "开启" : "关闭"}
+            </span>
+          </div>
           <div className="settings-links">
             <button
               type="button"
               className="btn btn-ghost btn-small"
-              onClick={() => handleCopy(lanUrl, "局域网链接已复制")}
+              onClick={() => handleCopy(share.value, "活动链接已复制")}
             >
               <IconCopy width="14" height="14" />
-              复制局域网链接
+              复制活动链接
             </button>
-            {publicUrl ? (
-              <button
-                type="button"
-                className="btn btn-ghost btn-small"
-                onClick={() => handleCopy(publicUrl, "公网链接已复制")}
-              >
-                <IconCopy width="14" height="14" />
-                复制公网链接
-              </button>
-            ) : (
-              <span className="muted small-note">公网未配置 · 仅局域网二维码</span>
-            )}
           </div>
           <p className="pd small-note">
             活动 ID：<code>{detail.id}</code>
@@ -1421,11 +1412,11 @@ export default function AdminPage({ eventId = null }) {
     await loadEvents();
   };
 
-  const handleCreate = async (name, passcode) => {
+  const handleCreate = async (name, passcode, stripMetadata = true) => {
     setCreating(true);
     setCreateError("");
     try {
-      const created = await adminCreateEvent(name, passcode);
+      const created = await adminCreateEvent(name, passcode, stripMetadata);
       if (!mountedRef.current) return null;
       setEvents((previous) => [created, ...previous]);
       showToast("活动已创建");
