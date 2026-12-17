@@ -1,0 +1,124 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/logo-lockup-light.png" alt="追忆 Afterglow" width="420">
+</p>
+
+# 追忆 Afterglow
+
+Self-hosted QR photo collection and live wall for gatherings: the host
+creates an event and shows a QR code, guests scan it and upload photos
+and videos from their own phones — no account, no app install. Photos
+land on your own server, organized per event and per guest, and appear
+on the gallery and big screen after metadata-safe processing.
+
+> *Afterglow — everyone's photos, one shared memory.*
+
+Source code, full documentation and issue tracker:
+**[github.com/Zangle-0/afterglow](https://github.com/Zangle-0/afterglow)**
+
+## Quick start
+
+You need Docker with the Compose plugin. Create a folder, save this as
+`docker-compose.yml`:
+
+```yaml
+services:
+  afterglow:
+    image: docker.io/zangle/afterglow:latest
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      ADMIN_PASSWORD: "change-me-please"
+      # Optional, set when reachable from the public internet:
+      # PUBLIC_BASE_URL: "https://photos.example.com"
+    volumes:
+      - ./config:/app/config
+      - ./data:/app/data
+```
+
+Then start it:
+
+```bash
+docker compose up -d
+```
+
+Open `http://localhost:8000/admin`, log in with your `ADMIN_PASSWORD`,
+create an event, and show the QR code. Guests scan it, pick a nickname,
+and upload. Everything is stored in the two local folders above
+(`config/` holds the database, `data/` holds the photos and videos) —
+back those up and you have backed up Afterglow.
+
+Prefer pinning a version? Use a release tag instead of `latest`, e.g.
+`docker.io/zangle/afterglow:0.10.0`.
+
+## What it does
+
+- **One QR code per event** — origin-aware (labels itself 公网 / 局域网
+  depending on how guests reach it), passcode gate optional.
+- **Guest uploads without accounts** — nickname only, resumable 1MB
+  chunk uploads with stall detection and automatic retries, works on
+  flaky venue Wi-Fi and mobile networks.
+- **Live photos** — Android Motion Photos and iPhone Live Photos are
+  paired and play in the gallery; the big screen shows their static
+  frames.
+- **Metadata-safe processing** — per-event switch (default on) strips
+  GPS and device metadata with a strict allow-list before anything is
+  published.
+- **Gallery + big screen** — masonry gallery with lightbox (pinch zoom,
+  fullscreen), and a slideshow view for a TV or projector that mixes
+  featured photos and guestbook cards. Videos stay in the gallery and
+  never interrupt the slideshow.
+- **Guestbook wall** — guests post short messages straight to the wall;
+  the host can delete and restore them.
+- **Host tools** — featured picks, archive toggle, per-event stats,
+  original downloads, and a streaming ZIP export grouped by uploader.
+- **Video handling** — uploads are transcoded to a 720p preview
+  (orientation-aware) with a poster frame; originals are kept for the
+  host.
+
+## Screenshots
+
+Captured from a local instance with synthetic demo data.
+
+![Guest gallery on mobile](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/guest-gallery-mobile.png)
+*Guest gallery on mobile: masonry photos/live photos, guestbook cards, uploader filters.*
+
+![Upload queue](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/upload-queue.png)
+*Guest upload queue: per-file progress, processing states and retry.*
+
+![Big screen](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/big-screen.png)
+*Big-screen slideshow: featured photos interleaved with guestbook cards, QR corner, progress bar.*
+
+![Host admin](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/host-admin.png)
+*Host admin: QR code, stats, featured picks, guestbook moderation, ZIP export.*
+
+## Tags and architectures
+
+- `latest` — most recent release.
+- `x.y.z` — pinned releases (semantic versioning).
+
+Every tag is a multi-architecture image: `linux/amd64` and
+`linux/arm64` (Raspberry Pi and other ARM boards included).
+
+## Configuration
+
+Common environment variables (full reference in the GitHub README):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ADMIN_PASSWORD` | — (required) | Host login password. |
+| `PUBLIC_BASE_URL` | empty | Public origin used to label the QR code as public. |
+| `LAN_BASE_URL` | empty | LAN origin shown alongside when set. |
+| `MAX_UPLOAD_MB` | `25` | Per-photo upload limit. |
+| `MAX_VIDEO_MB` | `500` | Per-video upload limit. |
+| `CONFIG_DIR` | `/app/config` | Database and config storage. |
+| `UPLOAD_DIR` | `/app/data` | Photo/video storage. |
+
+Behind a reverse proxy, forward `X-Forwarded-For` — rate limiting uses
+its first hop.
+
+## License
+
+Afterglow's own code is Apache-2.0. The vendored metadata-privacy
+package is derived from [Fussel](https://github.com/cbenning/fussel)
+(MIT) and keeps its MIT notice; see `NOTICE` in the repository.

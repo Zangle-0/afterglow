@@ -94,3 +94,16 @@ jobs:
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
             SOURCE_URL=https://github.com/${{ github.repository }}
+
+      # Keep the Docker Hub repository page in sync with the repo.
+      # Note: the description API needs a PAT with read/write/delete
+      # scope; a read/write-only token pushes images fine but 403s here.
+      - name: Update Docker Hub description
+        if: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: zangle/afterglow
+          short-description: "Self-hosted QR photo collection & live wall for gatherings — guests upload, no accounts."
+          readme-filepath: ./assets/dockerhub-overview.md
