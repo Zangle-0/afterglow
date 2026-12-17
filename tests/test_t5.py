@@ -61,9 +61,9 @@ def test_release_version_metadata_is_consistent():
 
     base_compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "build:" in base_compose
-    ghcr_compose = (ROOT / "docker-compose.ghcr.yml").read_text(encoding="utf-8")
-    assert "ghcr.io/zangle-0/afterglow" in ghcr_compose
-    assert "build:" not in ghcr_compose
+    hub_compose = (ROOT / "docker-compose.hub.yml").read_text(encoding="utf-8")
+    assert "docker.io/zangle/afterglow" in hub_compose
+    assert "build:" not in hub_compose
 
 
 def test_release_workflow_reuses_ci_and_publishes_multi_arch():

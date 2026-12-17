@@ -30,7 +30,8 @@ The multi-stage Docker image (Node frontend build + Python runtime with
 ffmpeg) is verified on the NAS deployment environment; see
 [Deployment verification](#deployment-verification) for the exact
 verification scope and architecture notes. Release distribution is
-Docker images via GHCR plus the compose files in this repository (no
+Docker images via Docker Hub (`zangle/afterglow`, amd64 + arm64) plus
+the compose files in this repository (no
 PyPI or npm packages).
 
 ## Screenshots
@@ -203,11 +204,11 @@ chmod 600 .env
 
 ### 2. Start the service — choose one path
 
-**Option A — GHCR image (recommended, no local build):**
+**Option A — Docker Hub image (recommended, no local build):**
 
 ```bash
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
+docker compose -f docker-compose.hub.yml pull
+docker compose -f docker-compose.hub.yml up -d
 ```
 
 **Option B — build locally from source:**
@@ -219,7 +220,7 @@ docker compose up -d --build
 Verify the running container and health endpoint:
 
 ```bash
-docker compose -f docker-compose.ghcr.yml ps
+docker compose -f docker-compose.hub.yml ps
 curl -fsS http://127.0.0.1:8000/healthz
 ```
 
@@ -237,7 +238,7 @@ Guests open `/e/<event_id>` (the QR target); the big screen is
 optional `afterglow.env` config file, env vars take precedence) and
 `./data` (uploads/variants/chunks) on the host.
 
-To pin a GHCR release instead of `latest`, add `AFTERGLOW_TAG=0.10.0`
+To pin a release instead of `latest`, add `AFTERGLOW_TAG=0.10.0`
 to `.env`; the release workflow publishes version and `latest` tags.
 
 ## Reverse proxy (HTTPS)
@@ -245,7 +246,7 @@ to `.env`; the release workflow publishes version and `latest` tags.
 Terminate TLS at a reverse proxy and forward only the application port.
 Set `PUBLIC_BASE_URL=https://afterglow.example.com` in `.env` (no
 trailing slash) and restart with `docker compose -f
-docker-compose.ghcr.yml up -d` (or `docker compose up -d` for a local
+docker-compose.hub.yml up -d` (or `docker compose up -d` for a local
 build). `LAN_BASE_URL` can remain the LAN HTTP address.
 
 **Caddy** (`Caddyfile`; automatic HTTPS and proxy headers):
@@ -345,19 +346,19 @@ Stop the container, verify the checksum, replace both directories and
 start again (split layout):
 
 ```bash
-docker compose -f docker-compose.ghcr.yml stop afterglow
+docker compose -f docker-compose.hub.yml stop afterglow
 BACKUP=$(ls -1t backups/afterglow-backup-*.tar.gz | head -n 1)
 (cd backups && sha256sum -c "$(basename "$BACKUP").sha256")
 rm -rf config data && mkdir -p config data
 tar -xzf "$BACKUP" -C .
-docker compose -f docker-compose.ghcr.yml up -d
+docker compose -f docker-compose.hub.yml up -d
 curl -fsS http://127.0.0.1:8000/healthz
 ```
 
 After restore, verify `/healthz` returns `status: ok` with
 `ffmpeg`/`libx264` true, then log in at `/admin` and confirm events,
 photos, videos, messages and ZIP export are present. For a local-build
-deployment replace `docker compose -f docker-compose.ghcr.yml` with
+deployment replace `docker compose -f docker-compose.hub.yml` with
 `docker compose` in those commands.
 
 **Old single-dir layout restore:** stop the container, then for a
@@ -367,7 +368,7 @@ extract into `data/` (the old DATA_DIR root); for a v0.10 backup with
 directory:
 
 ```bash
-docker compose -f docker-compose.ghcr.yml stop afterglow
+docker compose -f docker-compose.hub.yml stop afterglow
 BACKUP=$(ls -1t backups/afterglow-backup-*.tar.gz | head -n 1)
 (cd backups && sha256sum -c "$(basename "$BACKUP").sha256")
 rm -rf data && mkdir -p data
@@ -376,7 +377,7 @@ tar -xzf "$BACKUP" -C data
 # OR v0.10 archive with layout=single-dir:
 # TMP=$(mktemp -d); tar -xzf "$BACKUP" -C "$TMP"
 # cp -a "$TMP/config/." data/; cp -a "$TMP/data/." data/
-docker compose -f docker-compose.ghcr.yml up -d
+docker compose -f docker-compose.hub.yml up -d
 curl -fsS http://127.0.0.1:8000/healthz
 ```
 
@@ -406,7 +407,7 @@ keep only the `./data:/app/data` mount (the new default Compose uses
    tar -xzf "$BACKUP" -C .
    ```
 
-5. Start the service (`docker compose -f docker-compose.ghcr.yml up -d`
+5. Start the service (`docker compose -f docker-compose.hub.yml up -d`
    or `docker compose up -d`), check `/healthz` returns `status: ok`
    with `ffmpeg`/`libx264` true, and verify an event, photo and message
    are intact in `/admin`.
@@ -417,8 +418,8 @@ Back up first, then pull the new release:
 
 ```bash
 bash scripts/backup.sh ./config ./data ./backups
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
+docker compose -f docker-compose.hub.yml pull
+docker compose -f docker-compose.hub.yml up -d
 curl -fsS http://127.0.0.1:8000/healthz
 ```
 
@@ -442,8 +443,8 @@ the container:
 ```bash
 # Example: pin the previous release tag, then pull/up
 sed -i 's/^AFTERGLOW_TAG=.*/AFTERGLOW_TAG=0.10.0/' .env
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
+docker compose -f docker-compose.hub.yml pull
+docker compose -f docker-compose.hub.yml up -d
 ```
 
 If `AFTERGLOW_TAG` is not in `.env`, append it (`AFTERGLOW_TAG=0.10.0`).
@@ -477,7 +478,7 @@ restore steps above. Always keep the backup made before upgrading.
 
 - **Port already in use:** check with `ss -ltnp | grep ':8000'`,
   change `PORT` in `.env` (host port), and recreate with `docker compose
-  -f docker-compose.ghcr.yml up -d` (or `docker compose up -d`).
+  -f docker-compose.hub.yml up -d` (or `docker compose up -d`).
 
 - **Upload failed:** the host admin page shows a localized reason from
   the upload's `failure_code` (`image_decode_failed`,
@@ -487,7 +488,7 @@ restore steps above. Always keep the backup made before upgrading.
   logs:
 
   ```bash
-  docker compose -f docker-compose.ghcr.yml logs -f --tail=200 afterglow
+  docker compose -f docker-compose.hub.yml logs -f --tail=200 afterglow
   ```
 
   For a local build use `docker compose logs -f --tail=200 afterglow`.
@@ -514,7 +515,7 @@ restore steps above. Always keep the backup made before upgrading.
 | `DATA_DIR` | no | Legacy single-dir override: if set alone, config and upload both use this directory (old layout, no migration). |
 | `AFTERGLOW_UID` | no | Host uid the container runs as (default `10001`; set to `$(id -u)` in Quick start). |
 | `AFTERGLOW_GID` | no | Host gid the container runs as (default `10001`). |
-| `AFTERGLOW_IMAGE` | no | GHCR image repository override (default `ghcr.io/zangle-0/afterglow`). |
+| `AFTERGLOW_IMAGE` | no | Docker Hub image repository override (default `docker.io/zangle/afterglow`). |
 | `AFTERGLOW_TAG` | no | Image tag for GHCR Compose (default `latest`; pin e.g. `0.10.0`). |
 
 ## Deployment verification

@@ -1,9 +1,9 @@
-# GHCR image deployment (no local build). Use this file on its own:
-#   docker compose -f docker-compose.ghcr.yml up -d
+# Docker Hub image deployment (no local build). Use this file on its own:
+#   docker compose -f docker-compose.hub.yml up -d
 # Override the image/tag with AFTERGLOW_IMAGE / AFTERGLOW_TAG if needed.
 services:
   afterglow:
-    image: "${AFTERGLOW_IMAGE:-ghcr.io/zangle-0/afterglow}:${AFTERGLOW_TAG:-latest}"
+    image: "${AFTERGLOW_IMAGE:-docker.io/zangle/afterglow}:${AFTERGLOW_TAG:-latest}"
     user: "${AFTERGLOW_UID:-10001}:${AFTERGLOW_GID:-10001}"
     restart: unless-stopped
     ports:

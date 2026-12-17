@@ -317,7 +317,7 @@ def test_f1_new_layout_cold_start_and_backup_roundtrip(tmp_path, monkeypatch):
 
 
 def test_f1_compose_and_backup_script_cover_two_dirs():
-    for name in ("docker-compose.yml", "docker-compose.ghcr.yml"):
+    for name in ("docker-compose.yml", "docker-compose.hub.yml"):
         text = (ROOT / name).read_text(encoding="utf-8")
         assert "CONFIG_DIR: /app/config" in text
         assert "UPLOAD_DIR: /app/data" in text
