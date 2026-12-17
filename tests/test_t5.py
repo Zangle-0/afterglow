@@ -5,8 +5,22 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import time
 import tomllib
 from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+import io
+
+from afterglow.config import Settings
+from afterglow.db import Database
+from afterglow.main import create_app
+from support import api_login, upload_bytes
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -78,3 +92,197 @@ def test_release_workflow_reuses_ci_and_publishes_multi_arch():
     build_pos = release.index("uses: docker/build-push-action")
     assert ci_pos < build_pos
     assert "push: true" in release
+
+
+def _find_bash():
+    found = shutil.which("bash")
+    if found:
+        return found
+    if os.name == "nt":
+        for base in ("ProgramFiles", "ProgramFiles(x86)"):
+            program_files = os.environ.get(base, "")
+            if not program_files:
+                continue
+            candidate = Path(program_files) / "Git" / "bin" / "bash.exe"
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def _bash_path(bash, path):
+    """Convert a Windows path to an MSYS path for Git Bash CLI tools."""
+    if os.name != "nt":
+        return str(path)
+    result = subprocess.run(
+        [bash, "-c", 'cygpath -u "$1"', "_", str(path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    converted = result.stdout.strip()
+    return converted or str(path)
+
+
+def _jpeg_bytes():
+    buffer = io.BytesIO()
+    Image.new("RGB", (320, 240), (30, 120, 200)).save(buffer, "JPEG", quality=90)
+    return buffer.getvalue()
+
+
+def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch):
+    bash = _find_bash()
+    if not bash:
+        pytest.skip("bash is not available on this host")
+    for tool in ("tar",):
+        if not shutil.which(tool):
+            pytest.skip(f"{tool} is not available on this host")
+
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("MAX_UPLOAD_MB", "25")
+    monkeypatch.setenv("MAX_VIDEO_MB", "500")
+    settings = Settings()
+    app = create_app(settings)
+    client = TestClient(app)
+    assert client.get("/healthz").status_code == 200
+    api_login(client)
+    event = client.post(
+        "/api/v1/admin/events", json={"name": "Backup Event"}
+    ).json()
+    event_id = event["id"]
+    payload = _jpeg_bytes()
+    upload = upload_bytes(
+        client, event_id, payload, filename="backup.jpg", nickname="Alex"
+    )
+    assert upload.status_code == 200 and upload.json()["status"] == "active"
+    upload_id = upload.json()["id"]
+    message = client.post(
+        f"/api/v1/events/{event_id}/messages",
+        json={"nickname": "Alex", "body": "backup message"},
+    )
+    assert message.status_code == 201
+
+    data_dir = tmp_path / "data"
+    backup_dir = tmp_path / "backups"
+    script = ROOT / "scripts" / "backup.sh"
+    result = subprocess.run(
+        [bash, str(script), str(data_dir), str(backup_dir)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    archives = sorted(backup_dir.glob("afterglow-backup-*.tar.gz"))
+    assert len(archives) == 1
+    archive = archives[0]
+    checksum = backup_dir / f"{archive.name}.sha256"
+    assert checksum.is_file()
+    # Source data is untouched by the read-only backup.
+    assert (data_dir / "afterglow.db").is_file()
+    db = Database(data_dir / "afterglow.db")
+    assert db.get_upload(upload_id)["status"] == "active"
+    original_rel = db.get_upload(upload_id)["stored_path"]
+    variant_rel = db.get_variant(upload_id, "thumb")["path"]
+    assert (data_dir / original_rel).read_bytes() == payload
+
+    # Second run in the same second must not overwrite the first archive.
+    result2 = subprocess.run(
+        [bash, str(script), str(data_dir), str(backup_dir)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    assert result2.returncode == 0, result2.stderr
+    assert len(list(backup_dir.glob("afterglow-backup-*.tar.gz"))) == 2
+
+    # Stop the test app/worker (Windows keeps SQLite handles briefly), then
+    # delete data, verify checksum and restore from the newest archive
+    # following the README commands.
+    del db
+    import gc
+
+    gc.collect()
+    app.state.worker.stop()
+    client.close()
+    for attempt in range(30):
+        try:
+            shutil.rmtree(data_dir)
+            break
+        except PermissionError:
+            if attempt == 29:
+                raise
+            time.sleep(0.1)
+    data_dir.mkdir()
+    newest = sorted(backup_dir.glob("afterglow-backup-*.tar.gz"))[-1]
+    checksum = backup_dir / f"{newest.name}.sha256"
+    verify = subprocess.run(
+        [
+            bash,
+            "-c",
+            'cd "$1" && sha256sum -c "$2"',
+            "_",
+            _bash_path(bash, backup_dir),
+            checksum.name,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    if verify.returncode != 0 and "sha256sum" in verify.stderr:
+        verify = subprocess.run(
+            [
+                bash,
+                "-c",
+                'cd "$1" && shasum -a 256 -c "$2"',
+                "_",
+                _bash_path(bash, backup_dir),
+                checksum.name,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    assert verify.returncode == 0, verify.stderr
+    extract = subprocess.run(
+        [
+            bash,
+            "-c",
+            'tar -xzf "$1" -C "$2"',
+            "_",
+            _bash_path(bash, newest),
+            _bash_path(bash, data_dir),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    assert extract.returncode == 0, extract.stderr
+
+    restored = Database(data_dir / "afterglow.db")
+    assert restored.get_event(event_id)["name"] == "Backup Event"
+    assert restored.get_upload(upload_id)["status"] == "active"
+    assert restored.get_upload(upload_id)["stored_path"] == original_rel
+    assert (data_dir / original_rel).read_bytes() == payload
+    assert (data_dir / variant_rel).is_file()
+    assert restored.count_messages(event_id) == 1
+    # New app boot on restored data answers healthz and serves the gallery.
+    restored_app = create_app(settings)
+    restored_client = TestClient(restored_app)
+    assert restored_client.get("/healthz").json()["status"] == "ok"
+    gallery = restored_client.get(f"/api/v1/events/{event_id}/gallery").json()
+    assert [row["id"] for row in gallery["uploads"]] == [upload_id]
+    msgs = restored_client.get(f"/api/v1/events/{event_id}/messages").json()
+    assert [row["body"] for row in msgs["messages"]] == ["backup message"]
+    restored_app.state.worker.stop()
+    restored_client.close()
