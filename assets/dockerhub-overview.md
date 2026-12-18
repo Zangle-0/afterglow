@@ -56,7 +56,7 @@ and upload. Everything is stored in the two local folders above
 back those up and you have backed up Afterglow.
 
 Prefer pinning a version? Use a release tag instead of `latest`, e.g.
-`docker.io/zangle/afterglow:0.11.0`.
+`docker.io/zangle/afterglow:0.12.0`.
 
 ## What it does
 
@@ -65,6 +65,7 @@ Prefer pinning a version? Use a release tag instead of `latest`, e.g.
 - **Guest uploads without accounts** — nickname only, resumable 1MB
   chunk uploads with stall detection and automatic retries, works on
   flaky venue Wi-Fi and mobile networks.
+- **Files you can read without the app** — each event is a dated, named folder of originals with their original filenames; derived thumbnails live in a hidden `.published` cache that rebuilds itself. Upload quotas, expiring admin sessions and a trusted-proxy boundary guard the public upload link.
 - **Live photos** — Android Motion Photos and iPhone Live Photos are
   paired and play in the gallery; the big screen shows their static
   frames.

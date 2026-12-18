@@ -21,7 +21,7 @@
 > [!IMPORTANT]
 > 追忆把宾客的照片存在你自己的服务器上——它不是备份。请自己保留副本；备份脚本与恢复步骤见 [DEPLOYMENT.zh-CN.md](DEPLOYMENT.zh-CN.md#备份与恢复)。
 
-## 状态：v0.11.0 —— 英文界面、留言弹幕、实况照片修复
+## 状态：v0.12.0 —— 英文界面、留言弹幕、实况照片修复、上传硬化
 
 全链路已跑通：创建活动 → 扫码上传 → 分片断点续传 → 后台处理 → 画廊、大屏轮播与留言墙。发布渠道为 Docker Hub（`zangle/afterglow`，amd64 + arm64）与 GHCR 镜像，以及本仓库的 compose 文件。运维细节（反向代理、备份、升级、故障排查、验证范围）见 [DEPLOYMENT.zh-CN.md](DEPLOYMENT.zh-CN.md)。
 
@@ -95,7 +95,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 展示二维码。宾客页在 `/e/<event_id>`，大屏在 `/e/<event_id>/screen`。
 
 想锁定版本就把 `latest` 换成版本标签，如
-`docker.io/zangle/afterglow:0.11.0`。数据在 `./config`（数据库）与
+`docker.io/zangle/afterglow:0.12.0`。数据在 `./config`（数据库）与
 `./data`（上传文件）。想从源码构建：克隆本仓库后
 `docker compose up -d --build`。HTTPS 反向代理、备份恢复与升级见
 [DEPLOYMENT.zh-CN.md](DEPLOYMENT.zh-CN.md)。

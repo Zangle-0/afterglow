@@ -27,7 +27,7 @@ on the gallery and big screen after metadata-safe processing.
 > backup. Keep your own copies; a backup script and restore steps are
 > in [DEPLOYMENT.md](DEPLOYMENT.md#backup-and-restore).
 
-## Status: v0.11.0 — English UI, danmaku messages, live-photo fixes
+## Status: v0.12.0 — English UI, danmaku messages, live-photo fixes, hardened uploads
 
 The full chain works end to end: create event → QR upload → resumable
 chunked upload → background processing → gallery, big-screen slideshow
@@ -68,6 +68,7 @@ Captured from a local instance with synthetic demo data.
 - **Big screen** — photo slideshow with progress bar and swipe control;
   videos stay in the gallery. Guestbook messages float across the
   screen as danmaku (on by default, can be switched off).
+- **Files you can read without the app** — each event is a dated, named folder of originals with their original filenames; derived thumbnails live in a hidden `.published` cache that rebuilds itself. Upload quotas, expiring admin sessions and a trusted-proxy boundary guard the public upload link.
 - **Live photos** — Android Motion Photo (including the newer
   Container format) and iPhone Live Photo pairing (same name, within
   10 minutes, either arrival order).
@@ -129,7 +130,7 @@ create an event and show the QR code. Guests land on `/e/<event_id>`;
 the big screen is `/e/<event_id>/screen`.
 
 To pin a release, use a version tag instead of `latest`, e.g.
-`docker.io/zangle/afterglow:0.11.0`. Data persists in `./config`
+`docker.io/zangle/afterglow:0.12.0`. Data persists in `./config`
 (database) and `./data` (uploads). To build from source instead, clone
 this repo and run `docker compose up -d --build`. HTTPS reverse proxy,
 backup/restore and upgrades: see [DEPLOYMENT.md](DEPLOYMENT.md).
