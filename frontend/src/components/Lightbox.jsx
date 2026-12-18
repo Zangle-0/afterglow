@@ -8,7 +8,7 @@ import {
   lightboxPlaceholderUrl,
   mediaFor,
 } from "../utils.js";
-import { IconDownload, IconExpand, IconNext, IconPrev, IconShield } from "../icons.jsx";
+import { IconDownload, IconExpand, IconHeart, IconNext, IconPrev, IconShield } from "../icons.jsx";
 import { useI18n } from "../i18n/index.jsx";
 
 function distance(touches) {
@@ -27,6 +27,7 @@ export default function Lightbox({
   onIndexChange,
   onClose,
   stripMetadata = true,
+  onLike = null,
 }) {
   const { locale, t } = useI18n();
   const open = index !== null && index !== undefined && uploads[index];
@@ -539,6 +540,25 @@ export default function Lightbox({
           <b>{uploader}</b>
           <span>{t("common.uploadedAt", { time: timeLabel })}</span>
         </div>
+        {onLike ? (
+          <button
+            type="button"
+            className={`lb-like ${upload.liked ? "on" : ""}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onLike(upload);
+            }}
+            aria-label={
+              upload.liked
+                ? t("guest.unlikeAria")
+                : t("guest.likeAria")
+            }
+            aria-pressed={Boolean(upload.liked)}
+          >
+            <IconHeart filled={Boolean(upload.liked)} width="16" height="16" />
+            <span>{upload.like_count || 0}</span>
+          </button>
+        ) : null}
         <span className="priv">
           <IconShield width="13" height="13" />
           {stripMetadata

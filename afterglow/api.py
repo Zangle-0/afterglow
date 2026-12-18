@@ -63,7 +63,11 @@ def api_error(
 
 
 def serialize_upload(
-    db: Database, upload: dict, *, host: bool = False
+    db: Database,
+    upload: dict,
+    *,
+    host: bool = False,
+    guest_key: str | None = None,
 ) -> dict:
     duration_s = upload.get("duration_s")
     if upload.get("kind", "photo") in ("video", "live") and duration_s is not None:
@@ -87,6 +91,8 @@ def serialize_upload(
         "ready_at": upload.get("ready_at"),
         "task_state": upload.get("task_state", UPLOAD_TASK_DONE),
         "featured": bool(upload.get("featured")),
+        "like_count": int(upload.get("like_count") or 0),
+        "liked": db.has_liked(upload["id"], guest_key),
     }
     if (
         upload["status"] == "active"
@@ -439,6 +445,17 @@ def register_api_routes(
                 if since is None:
                     raise ValueError
                 cursor = None
+            elif params.get("sort") == "hot" and params.get("cursor") is not None:
+                since = None
+                raw_cursor = str(params.get("cursor"))
+                likes_raw, sep, id_raw = raw_cursor.partition("|")
+                if not sep:
+                    raise ValueError
+                hot_likes = int(likes_raw)
+                hot_id = int(id_raw)
+                if hot_likes < 0 or hot_id < 0:
+                    raise ValueError
+                cursor = (hot_likes, hot_id)
             else:
                 since = None
                 cursor = parse_int("cursor")
@@ -506,6 +523,52 @@ def register_api_routes(
         if event is None or not event_unlocked(request, event):
             return None, api_error(404, "not_found", "Not found.")
         return event, None
+
+    def guest_key_for(request: Request, event_id: str) -> str | None:
+        return security.guest_key_from_cookie(
+            settings.admin_password,
+            event_id,
+            request.cookies.get(security.guest_cookie_name(event_id)),
+        )
+
+    def resolve_guest_key(
+        request: Request, event_id: str
+    ) -> tuple[str, bool]:
+        existing = guest_key_for(request, event_id)
+        if existing:
+            return existing, False
+        return security.new_guest_key(), True
+
+    def attach_guest_cookie(
+        response: Response, event_id: str, guest_key: str
+    ) -> None:
+        response.set_cookie(
+            security.guest_cookie_name(event_id),
+            security.guest_cookie_value(
+                settings.admin_password,
+                event_id,
+                guest_key,
+                days=settings.admin_session_days,
+            ),
+            max_age=settings.admin_session_days * 86400,
+            secure=settings.cookie_secure_enabled,
+            httponly=True,
+            samesite="lax",
+        )
+
+    def serialize_theme_music(theme: str, row: dict | None) -> dict | None:
+        if row is None:
+            return None
+        return {
+            "theme": theme,
+            "original_name": row["original_name"],
+            "duration_sec": float(row["duration_sec"]),
+            "size_bytes": int(row["size_bytes"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def theme_music_dir() -> Path:
+        return settings.upload_dir / themes.THEME_MUSIC_DIR
 
     def open_session_or_error(
         request: Request, event_id: str, session_id: str
@@ -747,6 +810,25 @@ def register_api_routes(
             db, db.get_upload(parsed_upload_id), host=True
         )
 
+    @app.post(
+        "/api/v1/admin/events/{event_id}/uploads/{upload_id}/likes/reset"
+    )
+    def admin_reset_likes(request: Request, event_id: str, upload_id: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        try:
+            parsed_upload_id = int(upload_id)
+        except ValueError:
+            return api_error(400, "invalid_request", "Invalid upload id.")
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        upload = db.get_upload(parsed_upload_id)
+        if upload is None or upload["event_id"] != event_id:
+            return api_error(404, "not_found", "Not found.")
+        count = db.reset_likes(parsed_upload_id)
+        return {"upload_id": parsed_upload_id, "like_count": count}
+
     @app.get("/api/v1/admin/events/{event_id}/export.zip")
     def admin_export_zip(request: Request, event_id: str):
         error = admin_gate_api(request)
@@ -971,6 +1053,9 @@ def register_api_routes(
             httponly=True,
             samesite="lax",
         )
+        guest_key, is_new = resolve_guest_key(request, event_id)
+        if is_new:
+            attach_guest_cookie(response, event_id, guest_key)
         return response
 
     @app.get("/api/v1/events/{event_id}/gallery")
@@ -987,6 +1072,7 @@ def register_api_routes(
             "true",
         )
         host = bool(settings.admin_configured and is_admin(request))
+        guest_key, is_new_guest = resolve_guest_key(request, event_id)
         rows, next_cursor, next_since = db.list_uploads_page(
             event_id,
             cursor=cursor,
@@ -995,14 +1081,58 @@ def register_api_routes(
             only_published=True,
             uploader=uploader,
             featured_first=featured_first,
+            sort=sort,
         )
-        return {
-            "uploads": [
-                serialize_upload(db, upload, host=host) for upload in rows
-            ],
-            "next_cursor": next_cursor,
-            "next_since": next_since,
-        }
+        response = JSONResponse(
+            {
+                "uploads": [
+                    serialize_upload(
+                        db,
+                        upload,
+                        host=host,
+                        guest_key=guest_key,
+                    )
+                    for upload in rows
+                ],
+                "next_cursor": next_cursor,
+                "next_since": next_since,
+            }
+        )
+        if is_new_guest:
+            attach_guest_cookie(response, event_id, guest_key)
+        return response
+
+    @app.post("/api/v1/events/{event_id}/uploads/{upload_id}/like")
+    def guest_toggle_like(
+        request: Request, event_id: str, upload_id: str
+    ):
+        event, error = guest_event(request, event_id)
+        if error is not None:
+            return error
+        if bool(event.get("archived")):
+            return api_error(
+                403, "event_closed", "This event is closed."
+            )
+        if not limiter.allow(f"like:{client_ip(request)}", 10):
+            return rate_limit_error()
+        try:
+            parsed_upload_id = int(upload_id)
+        except ValueError:
+            return api_error(400, "invalid_request", "Invalid upload id.")
+        upload = db.get_upload(parsed_upload_id)
+        if (
+            upload is None
+            or upload["event_id"] != event_id
+            or upload["status"] != STATUS_ACTIVE
+            or upload.get("task_state", UPLOAD_TASK_DONE) != UPLOAD_TASK_DONE
+        ):
+            return api_error(404, "not_found", "Not found.")
+        guest_key, is_new_guest = resolve_guest_key(request, event_id)
+        liked, count = db.toggle_like(parsed_upload_id, guest_key)
+        response = JSONResponse({"liked": liked, "like_count": count})
+        if is_new_guest:
+            attach_guest_cookie(response, event_id, guest_key)
+        return response
 
     # -- guest messages (T4) -----------------------------------------
 

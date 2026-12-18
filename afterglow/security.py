@@ -176,3 +176,59 @@ def is_event_cookie(
         cookie_value,
         now,
     )
+
+
+def guest_cookie_name(event_id: str) -> str:
+    return f"pa_guest_{event_id}"
+
+
+def new_guest_key() -> str:
+    return secrets.token_urlsafe(16)
+
+
+def guest_cookie_value(
+    admin_password: str,
+    event_id: str,
+    guest_key: str,
+    expires_at: int | None = None,
+    *,
+    days: int = 30,
+    now: float | None = None,
+) -> str:
+    expiry = (
+        int(expires_at)
+        if expires_at is not None
+        else _cookie_expiry(days, now)
+    )
+    payload = (
+        f"afterglow-guest-v2:{event_id}:{guest_key}:{expiry}"
+    )
+    return f"v2.{expiry}.{guest_key}.{_sign(admin_password, payload)}"
+
+
+def guest_key_from_cookie(
+    admin_password: str,
+    event_id: str,
+    cookie_value: str | None,
+    *,
+    now: float | None = None,
+) -> str | None:
+    if not admin_password or not cookie_value:
+        return None
+    parts = cookie_value.split(".")
+    if len(parts) != 4 or parts[0] != "v2":
+        return None
+    try:
+        expiry = int(parts[1])
+    except (TypeError, ValueError):
+        return None
+    guest_key = parts[2]
+    if not guest_key or len(guest_key) > 128:
+        return None
+    current = time.time() if now is None else now
+    if expiry <= current:
+        return None
+    payload = f"afterglow-guest-v2:{event_id}:{guest_key}:{expiry}"
+    if not hmac.compare_digest(parts[3], _sign(admin_password, payload)):
+        return None
+    return guest_key

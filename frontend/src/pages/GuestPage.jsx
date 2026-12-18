@@ -6,6 +6,7 @@ import {
   guestGetGallerySince,
   guestGetMessagesSince,
   guestPostMessage,
+  guestToggleLike,
   guestUnlock,
   healthz,
 } from "../api.js";
@@ -102,6 +103,7 @@ export default function GuestPage({ eventId }) {
   const heroCurrentRef = useRef(null);
   const [liveWarning, setLiveWarning] = useState(false);
   const [filterType, setFilterType] = useState("all");
+  const [sortMode, setSortMode] = useState("new");
   const [filterUploader, setFilterUploader] = useState("all");
   const [uploaderSearch, setUploaderSearch] = useState("");
   const [lightboxIndex, setLightboxIndex] = useState(null);
@@ -125,6 +127,8 @@ export default function GuestPage({ eventId }) {
   const [pendingUploads, setPendingUploads] = useState([]);
 
   const mountedRef = useRef(true);
+  const sortModeRef = useRef("new");
+  const likeBusyRef = useRef(new Set());
   const maxIdRef = useRef(0);
   const sinceCursorRef = useRef("1970-01-01T00:00:00Z|0");
   const ownPendingIdsRef = useRef(new Set());
@@ -143,8 +147,16 @@ export default function GuestPage({ eventId }) {
     };
   }, []);
 
+  useEffect(() => {
+    applyTheme(info?.theme || "afterglow");
+  }, [info?.theme]);
+
+  useEffect(() => {
+    sortModeRef.current = sortMode;
+  }, [sortMode]);
+
   const loadGallery = useCallback(
-    async (uploader = "all") => {
+    async (uploader = "all", sort = "new") => {
       setGalleryState("loading");
       setGalleryError("");
       pendingNewRef.current = [];
@@ -155,13 +167,18 @@ export default function GuestPage({ eventId }) {
       try {
         const page = await guestGetAllGallery(eventId, {
           uploader: uploader === "all" ? undefined : uploader,
+          sort,
         });
         const rows = Array.isArray(page) ? page : page.uploads || [];
         if (!mountedRef.current) return;
         if (!Array.isArray(page) && page.next_since) {
           sinceCursorRef.current = page.next_since;
         }
-        const sorted = [...rows].sort((a, b) => b.id - a.id);
+        const sorted = [...rows].sort((a, b) =>
+          sort === "hot"
+            ? (Number(b.like_count) || 0) - (Number(a.like_count) || 0) || b.id - a.id
+            : b.id - a.id
+        );
         maxIdRef.current = sorted.reduce(
           (max, row) => Math.max(max, row.id),
           maxIdRef.current
@@ -328,7 +345,11 @@ export default function GuestPage({ eventId }) {
         const known = new Set(previous.map((row) => row.id));
         const additions = sortedNew.filter((row) => !known.has(row.id));
         if (!additions.length) return previous;
-        return [...additions, ...previous].sort((a, b) => b.id - a.id);
+        return [...additions, ...previous].sort((a, b) =>
+          sortModeRef.current === "hot"
+            ? (Number(b.like_count) || 0) - (Number(a.like_count) || 0) || b.id - a.id
+            : b.id - a.id
+        );
       });
       flashRows(sortedNew);
       setUploaderCounts((previous) => {
@@ -613,6 +634,43 @@ export default function GuestPage({ eventId }) {
     );
   }, []);
 
+  const patchGalleryUpload = useCallback((uploadId, patch) => {
+    setGallery((previous) =>
+      previous.map((row) => (row.id === uploadId ? { ...row, ...patch } : row))
+    );
+  }, []);
+
+  const handleLike = useCallback(
+    async (upload) => {
+      if (!upload || likeBusyRef.current.has(upload.id)) return;
+      likeBusyRef.current.add(upload.id);
+      const previousLiked = Boolean(upload.liked);
+      const previousCount = Number(upload.like_count) || 0;
+      patchGalleryUpload(upload.id, {
+        liked: !previousLiked,
+        like_count: Math.max(0, previousCount + (previousLiked ? -1 : 1)),
+      });
+      try {
+        const result = await guestToggleLike(eventId, upload.id);
+        if (!mountedRef.current) return;
+        patchGalleryUpload(upload.id, {
+          liked: Boolean(result.liked),
+          like_count: Number(result.like_count) || 0,
+        });
+      } catch (err) {
+        if (!mountedRef.current) return;
+        patchGalleryUpload(upload.id, {
+          liked: previousLiked,
+          like_count: previousCount,
+        });
+        showToast(errorMessage(t, err));
+      } finally {
+        likeBusyRef.current.delete(upload.id);
+      }
+    },
+    [eventId, patchGalleryUpload, showToast, t]
+  );
+
   const handleCopyShareLink = async () => {
     try {
       const activityUrl = `${window.location.origin}/e/${encodeURIComponent(eventId)}`;
@@ -820,13 +878,19 @@ export default function GuestPage({ eventId }) {
           }))
       : [];
     return [...uploadItems, ...messageItems, ...visiblePending].sort((a, b) => {
+      if (sortMode === "hot" && a.kind === "upload" && b.kind === "upload") {
+        const likes =
+          (Number(b.upload.like_count) || 0) - (Number(a.upload.like_count) || 0);
+        if (likes !== 0) return likes;
+        return b.upload.id - a.upload.id;
+      }
       if (a.featured !== b.featured) return a.featured ? -1 : 1;
       const ta = new Date(a.createdAt).getTime() || 0;
       const tb = new Date(b.createdAt).getTime() || 0;
       if (tb !== ta) return tb - ta;
       return (b.orderId || 0) - (a.orderId || 0);
     });
-  }, [filtered, messages, filterType, onlyFeatured, filterUploader, pendingUploads, gallery]);
+  }, [filtered, messages, filterType, onlyFeatured, filterUploader, pendingUploads, gallery, sortMode]);
 
   const selectUploader = useCallback(
     (name) => {
@@ -1179,6 +1243,32 @@ export default function GuestPage({ eventId }) {
               </button>
               <button
                 type="button"
+                className={`chip ${sortMode === "new" ? "on" : ""}`}
+                aria-pressed={sortMode === "new"}
+                onClick={() => {
+                  if (sortMode === "new") return;
+                  setSortMode("new");
+                  setLightboxIndex(null);
+                  loadGallery(filterUploader, "new");
+                }}
+              >
+                {t("guest.sortNew")}
+              </button>
+              <button
+                type="button"
+                className={`chip ${sortMode === "hot" ? "on" : ""}`}
+                aria-pressed={sortMode === "hot"}
+                onClick={() => {
+                  if (sortMode === "hot") return;
+                  setSortMode("hot");
+                  setLightboxIndex(null);
+                  loadGallery(filterUploader, "hot");
+                }}
+              >
+                {t("guest.sortHot")}
+              </button>
+              <button
+                type="button"
                 className={`chip featured-chip ${onlyFeatured ? "on" : ""}`}
                 aria-pressed={onlyFeatured}
                 onClick={() => {
@@ -1390,6 +1480,23 @@ export default function GuestPage({ eventId }) {
                       </span>
                       <span className="by">{uploader}</span>
                       <span className="tm">{formatShortTime(displayTime(upload), true, locale)}</span>
+                      <button
+                        type="button"
+                        className={`card-like ${upload.liked ? "on" : ""}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          handleLike(upload);
+                        }}
+                        aria-label={
+                          upload.liked
+                            ? t("guest.unlikeAria")
+                            : t("guest.likeAria")
+                        }
+                        aria-pressed={Boolean(upload.liked)}
+                      >
+                        <IconHeart filled={Boolean(upload.liked)} width="14" height="14" />
+                        <span>{upload.like_count || 0}</span>
+                      </button>
                     </div>
                   </article>
                 );
@@ -1456,6 +1563,7 @@ export default function GuestPage({ eventId }) {
         stripMetadata={info.strip_metadata !== false}
         onIndexChange={setLightboxIndex}
         onClose={() => setLightboxIndex(null)}
+        onLike={handleLike}
       />
     </div>
   );

@@ -7,11 +7,14 @@ import {
   adminExportZipUrl,
   adminFeatureUpload,
   adminGetEvent,
+  adminGetStorage,
   adminListEvents,
   adminListMessages,
   adminListUploads,
   adminLogin,
   adminLogout,
+  adminPatchEvent,
+  adminResetUploadLikes,
   adminRestoreMessage,
   adminRestoreUpload,
   adminRetryUpload,
@@ -355,6 +358,7 @@ function AdminUploadCard({
   onRestore,
   onRetry,
   onToggleFeature,
+  onResetLikes,
 }) {
   const { locale, t } = useI18n();
   const isVideo = upload.kind === "video";
@@ -495,6 +499,19 @@ function AdminUploadCard({
       <div className="mb">
         <span className="mb-user">{upload.uploader_label}</span>
         <span className="mb-time">{formatShortTime(upload.created_at, true, locale)}</span>
+        {onResetLikes && !isDeleted && Number(upload.like_count || 0) > 0 ? (
+          <button
+            type="button"
+            className="mini-link reset-likes"
+            onClick={() => onResetLikes(upload)}
+            disabled={actionsDisabled}
+            title={t("admin.resetLikes")}
+            aria-label={`${t("admin.resetLikes")} · ${upload.uploader_label}`}
+          >
+            <IconHeart filled width="12" height="12" />
+            {upload.like_count || 0} · {t("admin.resetLikes")}
+          </button>
+        ) : null}
       </div>
     </article>
   );
@@ -813,6 +830,34 @@ function EventDetailView({
       onReplaceUpload(updated);
       onRefreshDetail();
       showToast(updated.featured ? t("admin.featuredDone") : t("admin.unfeaturedDone"));
+    } catch (err) {
+      authOrToast(err);
+    } finally {
+      setBusy(upload.id, false);
+    }
+  };
+
+  const handlePatchSettings = async (patch) => {
+    if (!detail || settingsBusy) return;
+    setSettingsBusy(true);
+    try {
+      const updated = await adminPatchEvent(eventId, patch);
+      onDetailUpdate(updated);
+      onRefreshDetail();
+      showToast(t("admin.settingsUpdated"));
+    } catch (err) {
+      authOrToast(err);
+    } finally {
+      setSettingsBusy(false);
+    }
+  };
+
+  const handleResetLikes = async (upload) => {
+    setBusy(upload.id, true);
+    try {
+      const result = await adminResetUploadLikes(eventId, upload.id);
+      onReplaceUpload({ ...upload, like_count: Number(result.like_count || 0) });
+      showToast(t("admin.likesReset"));
     } catch (err) {
       authOrToast(err);
     } finally {
@@ -1207,6 +1252,7 @@ function EventDetailView({
                   onRestore={handleRestore}
                   onRetry={handleRetry}
                   onToggleFeature={handleFeature}
+                  onResetLikes={handleResetLikes}
                 />
               ))}
             </div>

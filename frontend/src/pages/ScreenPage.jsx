@@ -22,6 +22,7 @@ import {
 import {
   IconExpand,
   IconEyeOff,
+  IconHeart,
   IconNext,
   IconPause,
   IconPlay,
@@ -829,6 +830,10 @@ export default function ScreenPage({ eventId }) {
                 <b>{uploader}</b>
                 <span>{t("common.uploadedAt", { time: formatShortTime(displayTime(currentUpload), true, locale) })}</span>
               </div>
+              <span className="screen-likes" aria-label={t("guest.likeCountAria", { count: currentUpload.like_count || 0 })}>
+                <IconHeart filled={Boolean(currentUpload.like_count)} width="15" height="15" />
+                {currentUpload.like_count || 0}
+              </span>
             </div>
           ) : null}
           <div

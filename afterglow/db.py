@@ -118,10 +118,27 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at   TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS likes (
+    upload_id  INTEGER NOT NULL REFERENCES uploads(id) ON DELETE CASCADE,
+    guest_key  TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (upload_id, guest_key)
+);
+
+CREATE TABLE IF NOT EXISTS theme_music (
+    theme         TEXT PRIMARY KEY,
+    stored_name   TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    size_bytes    INTEGER NOT NULL,
+    duration_sec  REAL NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_uploads_event ON uploads(event_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state, id);
 CREATE INDEX IF NOT EXISTS idx_sessions_event ON upload_sessions(event_id, state);
 CREATE INDEX IF NOT EXISTS idx_messages_event ON messages(event_id, status, id);
+CREATE INDEX IF NOT EXISTS idx_likes_guest ON likes(guest_key, upload_id);
 """
 
 # Columns added by the T2a migration: name -> ALTER TABLE definition.
@@ -153,6 +170,13 @@ _T6_UPLOAD_COLUMNS = {"ready_at": "TEXT", "motion_path": "TEXT"}
 
 # Columns added by T8 H-6 (human-readable event directories).
 _T8_EVENT_COLUMNS = {"dir_name": "TEXT"}
+
+# Columns added by T10 L-1 (guest likes).
+_T10_UPLOAD_COLUMNS = {"like_count": "INTEGER NOT NULL DEFAULT 0"}
+_T10_EVENT_COLUMNS = {
+    "theme": "TEXT NOT NULL DEFAULT 'afterglow'",
+    "bgm_enabled": "INTEGER NOT NULL DEFAULT 1",
+}
 
 # Opaque incremental cursor baseline (ready_at | id) used before any row exists.
 UPLOAD_SINCE_BASELINE = "1970-01-01T00:00:00Z|0"
@@ -669,6 +693,14 @@ class Database:
             clauses.append("(ready_at > ? OR (ready_at = ? AND id > ?))")
             params.extend([STATUS_ACTIVE, since[0], since[0], since[1]])
             order = "ready_at ASC, id ASC"
+        elif sort == "hot":
+            if cursor is not None:
+                hot_likes, hot_id = cursor if isinstance(cursor, tuple) else (0, int(cursor))
+                clauses.append(
+                    "(like_count < ? OR (like_count = ? AND id < ?))"
+                )
+                params.extend([hot_likes, hot_likes, hot_id])
+            order = "like_count DESC, id DESC"
         else:
             if cursor is not None:
                 clauses.append("id < ?")
@@ -685,7 +717,12 @@ class Database:
         has_more = len(rows) > limit
         rows = rows[:limit]
         row_dicts = [dict(r) for r in rows]
-        next_cursor = int(row_dicts[-1]["id"]) if has_more and row_dicts else None
+        if has_more and row_dicts and since is None and sort == "hot":
+            next_cursor = (
+                f"{int(row_dicts[-1].get('like_count') or 0)}|{row_dicts[-1]['id']}"
+            )
+        else:
+            next_cursor = int(row_dicts[-1]["id"]) if has_more and row_dicts else None
         if since is not None:
             if row_dicts:
                 last = row_dicts[-1]
@@ -755,10 +792,77 @@ class Database:
 
     def set_upload_status(self, upload_id: int, status: str) -> None:
         with self._connect() as conn:
+            if status == STATUS_DELETED:
+                conn.execute("DELETE FROM likes WHERE upload_id = ?", (upload_id,))
+                conn.execute(
+                    "UPDATE uploads SET status = ?, like_count = 0 WHERE id = ?",
+                    (status, upload_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE uploads SET status = ? WHERE id = ?",
+                    (status, upload_id),
+                )
+
+    # -- likes (T10 L-1) ---------------------------------------------
+
+    def toggle_like(self, upload_id: int, guest_key: str) -> tuple[bool, int]:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT 1 FROM likes WHERE upload_id = ? AND guest_key = ?",
+                (upload_id, guest_key),
+            ).fetchone()
+            if existing is not None:
+                conn.execute(
+                    "DELETE FROM likes WHERE upload_id = ? AND guest_key = ?",
+                    (upload_id, guest_key),
+                )
+                liked = False
+            else:
+                conn.execute(
+                    "INSERT INTO likes (upload_id, guest_key, created_at)"
+                    " VALUES (?, ?, ?)",
+                    (upload_id, guest_key, now),
+                )
+                liked = True
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM likes WHERE upload_id = ?",
+                (upload_id,),
+            ).fetchone()
+            count = int(row["n"]) if row else 0
             conn.execute(
-                "UPDATE uploads SET status = ? WHERE id = ?",
-                (status, upload_id),
+                "UPDATE uploads SET like_count = ? WHERE id = ?",
+                (count, upload_id),
             )
+            return liked, count
+
+    def has_liked(self, upload_id: int, guest_key: str | None) -> bool:
+        if not guest_key:
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM likes WHERE upload_id = ? AND guest_key = ?",
+                (upload_id, guest_key),
+            ).fetchone()
+        return row is not None
+
+    def reset_likes(self, upload_id: int) -> int:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM likes WHERE upload_id = ?", (upload_id,))
+            conn.execute(
+                "UPDATE uploads SET like_count = 0 WHERE id = ?", (upload_id,)
+            )
+        return 0
+
+    def count_likes(self, upload_id: int) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM likes WHERE upload_id = ?",
+                (upload_id,),
+            ).fetchone()
+        return int(row["n"]) if row else 0
 
     def set_upload_featured(self, upload_id: int, featured: bool) -> None:
         with self._connect() as conn:
@@ -921,6 +1025,7 @@ class Database:
     def remove_upload_record(self, upload_id: int) -> None:
         """Remove an upload row merged into another upload (live pairing)."""
         with self._connect() as conn:
+            conn.execute("DELETE FROM likes WHERE upload_id = ?", (upload_id,))
             conn.execute("DELETE FROM variants WHERE upload_id = ?", (upload_id,))
             conn.execute("DELETE FROM tasks WHERE upload_id = ?", (upload_id,))
             conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
