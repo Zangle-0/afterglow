@@ -161,7 +161,7 @@ pytest -q
 
 `afterglow/static/` is tracked; rebuild and commit it after frontend
 changes (CI enforces this). API contract: `docs/` in the working tree
-(v1.4).
+(v1.5).
 
 ## License
 

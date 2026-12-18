@@ -133,7 +133,7 @@ pip install -e ".[test]"
 pytest -q
 ```
 
-`afterglow/static/` 已入仓跟踪，前端改动后须重建并提交（CI 会校验）。接口契约见工作区 `docs/`（v1.4）。
+`afterglow/static/` 已入仓跟踪，前端改动后须重建并提交（CI 会校验）。接口契约见工作区 `docs/`（v1.5）。
 
 ## 许可证
 
