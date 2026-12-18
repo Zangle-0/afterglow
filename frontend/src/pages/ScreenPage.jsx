@@ -7,6 +7,7 @@ import {
   guestGetMessagesSince,
 } from "../api.js";
 import Brand from "../components/Brand.jsx";
+import DanmakuLayer from "../components/DanmakuLayer.jsx";
 import QrCode from "../components/QrCode.jsx";
 import { Link, useRouter } from "../router.jsx";
 import {
@@ -29,7 +30,6 @@ import {
 } from "../icons.jsx";
 
 const PHOTO_MS = 6000;
-const MESSAGE_MS = 6000;
 const SWIPE_THRESHOLD = 48;
 
 function sortUploads(rows) {
@@ -42,28 +42,7 @@ function sortUploads(rows) {
 
 function slideKey(descriptor) {
   if (!descriptor) return null;
-  return descriptor.kind === "message"
-    ? `m-${descriptor.message.id}`
-    : `u-${descriptor.upload.id}`;
-}
-
-function MessageCard({ message }) {
-  const author = message.author_label || "guest";
-  return (
-    <div className="screen-message-wrap">
-      <article className="screen-message-card">
-        <span className="screen-message-label">留言</span>
-        <p className="screen-message-body">{message.body}</p>
-        <div className="screen-message-author">
-          <span className="ava" style={{ background: avatarColor(author) }}>
-            {initials(author)}
-          </span>
-          <b>{author}</b>
-          <span>{formatShortTime(message.created_at, true)}</span>
-        </div>
-      </article>
-    </div>
-  );
+  return `u-${descriptor.upload.id}`;
 }
 
 export default function ScreenPage({ eventId }) {
@@ -72,6 +51,8 @@ export default function ScreenPage({ eventId }) {
   const [loadState, setLoadState] = useState("loading");
   const [loadError, setLoadError] = useState("");
   const [uploads, setUploads] = useState([]);
+  const [messages, setMessages] = useState([]);
+  const [danmakuOn, setDanmakuOn] = useState(true);
   const [current, setCurrent] = useState(null);
   const [previous, setPrevious] = useState(null);
   const [playing, setPlaying] = useState(true);
@@ -87,16 +68,12 @@ export default function ScreenPage({ eventId }) {
 
   const mountedRef = useRef(true);
   const uploadsRef = useRef([]);
-  const messagesRef = useRef([]);
   const currentRef = useRef(null);
   const priorityRef = useRef([]);
   const seenIdsRef = useRef(new Set());
-  const seenMessageIdsRef = useRef(new Set());
   const sinceCursorRef = useRef("1970-01-01T00:00:00Z|0");
   const maxMessageIdRef = useRef(0);
-  const uploadsSinceMessageRef = useRef(0);
   const lastUploadIdRef = useRef(null);
-  const messageCycleRef = useRef(0);
   const pollingRef = useRef(false);
   const messagesPollingRef = useRef(false);
   const playingRef = useRef(true);
@@ -180,11 +157,9 @@ export default function ScreenPage({ eventId }) {
     const cur = currentRef.current;
     if (!cur) return;
     if (seq !== undefined && seq !== null && cur.seq !== seq) return;
-    if (cur.kind === "upload") {
-      slideLoadedRef.current = true;
-      setImageLoaded(true);
-    }
-    const duration = cur.kind === "message" ? MESSAGE_MS : PHOTO_MS;
+    slideLoadedRef.current = true;
+    setImageLoaded(true);
+    const duration = PHOTO_MS;
     durationRef.current = duration;
     clearSlideTiming();
     if (!playingRef.current) {
@@ -228,8 +203,7 @@ export default function ScreenPage({ eventId }) {
 
   const advance = useCallback(() => {
     const list = uploadsRef.current;
-    const msgs = messagesRef.current;
-    if (!list.length && !msgs.length) {
+    if (!list.length) {
       showSlide(null, false);
       return;
     }
@@ -240,25 +214,14 @@ export default function ScreenPage({ eventId }) {
       isNew = true;
     }
     if (!next) {
-      if (msgs.length && (!list.length || uploadsSinceMessageRef.current >= 3)) {
-        const index = messageCycleRef.current % msgs.length;
-        next = { kind: "message", message: msgs[index] };
-        messageCycleRef.current += 1;
-      } else {
-        const lastId = lastUploadIdRef.current;
-        const index =
-          lastId == null ? -1 : list.findIndex((item) => item.id === lastId);
-        const nextUpload =
-          index === -1 ? list[0] : list[(index + 1) % list.length];
-        next = { kind: "upload", upload: nextUpload };
-      }
+      const lastId = lastUploadIdRef.current;
+      const index =
+        lastId == null ? -1 : list.findIndex((item) => item.id === lastId);
+      const nextUpload =
+        index === -1 ? list[0] : list[(index + 1) % list.length];
+      next = { kind: "upload", upload: nextUpload };
     }
-    if (next.kind === "upload") {
-      lastUploadIdRef.current = next.upload.id;
-      uploadsSinceMessageRef.current += 1;
-    } else {
-      uploadsSinceMessageRef.current = 0;
-    }
+    lastUploadIdRef.current = next.upload.id;
     setDirection(1);
     showSlide(next, isNew);
   }, [showSlide]);
@@ -292,7 +255,7 @@ export default function ScreenPage({ eventId }) {
         deadlineRef.current = null;
       }
       clearSlideTiming();
-    } else if (slideLoadedRef.current || current.kind === "message") {
+    } else if (slideLoadedRef.current) {
       beginOrResumeSlide(current.seq);
     } else {
       // Photo is still loading; onLoad will start from full duration.
@@ -315,11 +278,6 @@ export default function ScreenPage({ eventId }) {
     slideLoadedRef.current = false;
     setImageLoaded(false);
     setProgress(0);
-    if (current.kind === "message") {
-      slideLoadedRef.current = true;
-      setImageLoaded(true);
-      beginOrResumeSlide(current.seq);
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current && current.seq]);
 
@@ -387,26 +345,19 @@ export default function ScreenPage({ eventId }) {
       const sorted = sortUploads(rows.filter((row) => row.kind !== "video"));
       const sortedMessages = [...messageRows].sort((a, b) => b.id - a.id);
       seenIdsRef.current = new Set(sorted.map((row) => row.id));
-      seenMessageIdsRef.current = new Set(sortedMessages.map((row) => row.id));
       uploadsRef.current = sorted;
-      messagesRef.current = sortedMessages;
       setUploads(sorted);
+      setMessages(sortedMessages);
       maxMessageIdRef.current = sortedMessages.reduce(
         (max, row) => Math.max(max, row.id),
         0
       );
       priorityRef.current = [];
-      uploadsSinceMessageRef.current = 0;
       lastUploadIdRef.current = null;
-      messageCycleRef.current = 0;
       setPrevious(null);
       if (sorted.length) {
         lastUploadIdRef.current = sorted[0].id;
-        uploadsSinceMessageRef.current = 1;
         showSlide({ kind: "upload", upload: sorted[0] }, false);
-      } else if (sortedMessages.length) {
-        showSlide({ kind: "message", message: sortedMessages[0] }, false);
-        messageCycleRef.current = 1;
       } else {
         currentRef.current = null;
         setCurrent(null);
@@ -472,7 +423,8 @@ export default function ScreenPage({ eventId }) {
     };
   }, [loadState, eventId, advance]);
 
-  // Poll new guestbook messages via since increments; queue as cards.
+  // Poll guestbook messages: since cursor for new rows plus active-list
+  // reconciliation so host deletions leave the danmaku pool next cycle.
   useEffect(() => {
     if (loadState !== "ready") return undefined;
     async function pollMessages() {
@@ -481,32 +433,24 @@ export default function ScreenPage({ eventId }) {
       }
       messagesPollingRef.current = true;
       try {
-        const rows = await guestGetMessagesSince(
-          eventId,
-          maxMessageIdRef.current
-        );
+        const since = maxMessageIdRef.current;
+        const [freshRows, activeRows] = await Promise.all([
+          guestGetMessagesSince(eventId, since),
+          guestGetAllMessages(eventId).catch(() => null),
+        ]);
         if (!mountedRef.current) return;
-        const fresh = rows
-          .filter((row) => !seenMessageIdsRef.current.has(row.id))
-          .sort((a, b) => a.id - b.id);
-        if (fresh.length) {
-          for (const row of fresh) seenMessageIdsRef.current.add(row.id);
+        if (Array.isArray(activeRows)) {
+          const merged = new Map();
+          for (const row of activeRows) merged.set(row.id, row);
+          for (const row of freshRows || []) {
+            if (row && row.id != null) merged.set(row.id, row);
+          }
+          const sorted = [...merged.values()].sort((a, b) => b.id - a.id);
           maxMessageIdRef.current = Math.max(
             maxMessageIdRef.current,
-            ...fresh.map((row) => row.id)
+            ...sorted.map((row) => row.id)
           );
-          messagesRef.current = [...fresh, ...messagesRef.current].sort(
-            (a, b) => b.id - a.id
-          );
-          priorityRef.current.push(
-            ...[...fresh]
-              .sort((a, b) => b.id - a.id)
-              .map((message) => ({ kind: "message", message }))
-          );
-          if (priorityRef.current.length > 200) {
-            priorityRef.current = priorityRef.current.slice(-200);
-          }
-          if (!currentRef.current && playingRef.current) advance();
+          setMessages(sorted);
         }
         setOffline(false);
       } catch {
@@ -521,7 +465,7 @@ export default function ScreenPage({ eventId }) {
       clearInterval(timer);
       window.removeEventListener("online", pollMessages);
     };
-  }, [loadState, eventId, advance]);
+  }, [loadState, eventId]);
 
   // I-7 idle prefetch of the next photo's large after the current displays.
   useEffect(() => {
@@ -749,14 +693,10 @@ export default function ScreenPage({ eventId }) {
         {!hasSlide ? <div className="screen-waiting-bg" aria-hidden="true" /> : null}
         {previous && current && slideKey(previous) !== slideKey(current) ? (
           <div
-            className={`screen-slide prev ${
-              previous.kind === "message" ? "message-slide" : ""
-            }`}
+            className="screen-slide prev"
             key={`prev-${slideKey(previous)}`}
           >
-            {previous.kind === "message" ? (
-              <MessageCard message={previous.message} />
-            ) : screenImageUrl(previous.upload) ? (
+            {screenImageUrl(previous.upload) ? (
               <img
                 className="screen-media"
                 src={screenImageUrl(previous.upload)}
@@ -767,18 +707,14 @@ export default function ScreenPage({ eventId }) {
         ) : null}
         {hasSlide ? (
           <div
-            className={`screen-slide current dir-${direction} ${
-              current.kind === "message" ? "message-slide" : ""
-            }`}
+            className={`screen-slide current dir-${direction}`}
             key={`cur-${current.seq}`}
             style={{
               transform: dragX ? `translateX(${dragX}px)` : undefined,
               transition: dragX ? "none" : "transform 180ms ease",
             }}
           >
-            {current.kind === "message" ? (
-              <MessageCard message={current.message} />
-            ) : photoUrl ? (
+            {photoUrl ? (
               <>
                 <img
                   key={`photo-${currentUpload.id}-${current.seq}`}
@@ -813,6 +749,12 @@ export default function ScreenPage({ eventId }) {
       </div>
 
       <div className="screen-shade" aria-hidden="true" />
+      <DanmakuLayer
+        messages={messages}
+        paused={!playing}
+        enabled={danmakuOn}
+        variant="screen"
+      />
 
       {!hasSlide ? (
         <div className="waiting-center">
@@ -855,7 +797,7 @@ export default function ScreenPage({ eventId }) {
 
       {hasSlide && current.isNew && showNewTag ? (
         <div className={`newtag ${showNewTag ? "show" : ""}`}>
-          {current.kind === "message" ? "新留言上墙" : "新照片上墙"}
+          新照片上墙
         </div>
       ) : null}
 
@@ -911,6 +853,14 @@ export default function ScreenPage({ eventId }) {
           <button type="button" className="ctl" onClick={advance} aria-label="下一张">
             <IconNext width="16" height="16" />
             下一张
+          </button>
+          <button
+            type="button"
+            className={`ctl ${danmakuOn ? "on" : ""}`}
+            aria-pressed={danmakuOn}
+            onClick={() => setDanmakuOn((value) => !value)}
+          >
+            {danmakuOn ? "弹幕 开" : "弹幕 关"}
           </button>
           <button
             type="button"

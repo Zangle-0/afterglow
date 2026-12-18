@@ -10,6 +10,7 @@ import {
   healthz,
 } from "../api.js";
 import Brand from "../components/Brand.jsx";
+import DanmakuLayer from "../components/DanmakuLayer.jsx";
 import HealthBanner from "../components/HealthBanner.jsx";
 import Lightbox from "../components/Lightbox.jsx";
 import UploadPanel from "../components/UploadPanel.jsx";
@@ -113,6 +114,7 @@ export default function GuestPage({ eventId }) {
   const [onlyFeatured, setOnlyFeatured] = useState(false);
   const [messages, setMessages] = useState([]);
   const [messagesState, setMessagesState] = useState("idle");
+  const [danmakuOn, setDanmakuOn] = useState(true);
   const [messageBody, setMessageBody] = useState("");
   const [postingMessage, setPostingMessage] = useState(false);
   const [messageError, setMessageError] = useState("");
@@ -412,13 +414,29 @@ export default function GuestPage({ eventId }) {
     if (messagesPollingRef.current) return;
     messagesPollingRef.current = true;
     try {
-      const rows = await guestGetMessagesSince(
-        eventId,
-        maxMessageIdRef.current
-      );
+      const since = maxMessageIdRef.current;
+      const [freshRows, activeRows] = await Promise.all([
+        guestGetMessagesSince(eventId, since),
+        guestGetAllMessages(eventId).catch(() => null),
+      ]);
       if (!mountedRef.current) return;
-      if (rows.length) {
-        const sorted = [...rows].sort((a, b) => b.id - a.id);
+      if (Array.isArray(activeRows)) {
+        const merged = new Map();
+        for (const row of activeRows) merged.set(row.id, row);
+        for (const row of freshRows || []) {
+          if (row && row.id != null) merged.set(row.id, row);
+        }
+        const sorted = [...merged.values()].sort((a, b) => b.id - a.id);
+        maxMessageIdRef.current = Math.max(
+          maxMessageIdRef.current,
+          ...sorted.map((row) => row.id)
+        );
+        setMessages(sorted);
+        setInfo((previous) =>
+          previous ? { ...previous, message_count: sorted.length } : previous
+        );
+      } else if (freshRows && freshRows.length) {
+        const sorted = [...freshRows].sort((a, b) => b.id - a.id);
         maxMessageIdRef.current = Math.max(
           maxMessageIdRef.current,
           ...sorted.map((row) => row.id)
@@ -948,16 +966,26 @@ export default function GuestPage({ eventId }) {
           </div>
         )}
         <div className="hero-in">
-          <span className={`live ${liveWarning ? "warning" : ""}`}>
-            <i />
-            {info.archived
-              ? "活动已结束 · 仍可浏览"
-              : !info.upload_open
-                ? "上传已截止 · 画廊仍可浏览"
-                : liveWarning
-                  ? "实时更新暂时中断 · 正在重连…"
-                  : "正在上墙 · 新照片实时出现"}
-          </span>
+          <div className="hero-meta-row">
+            <span className={`live ${liveWarning ? "warning" : ""}`}>
+              <i />
+              {info.archived
+                ? "活动已结束 · 仍可浏览"
+                : !info.upload_open
+                  ? "上传已截止 · 画廊仍可浏览"
+                  : liveWarning
+                    ? "实时更新暂时中断 · 正在重连…"
+                    : "正在上墙 · 新照片实时出现"}
+            </span>
+            <button
+              type="button"
+              className={`danmaku-toggle ${danmakuOn ? "on" : ""}`}
+              aria-pressed={danmakuOn}
+              onClick={() => setDanmakuOn((value) => !value)}
+            >
+              {danmakuOn ? "弹幕 开" : "弹幕 关"}
+            </button>
+          </div>
           <h1>{info.name}</h1>
           <p className="sub">
             {info.archived
@@ -997,6 +1025,12 @@ export default function GuestPage({ eventId }) {
             ) : null}
           </div>
         </div>
+        <DanmakuLayer
+          messages={messages}
+          paused={!heroInView || !pageVisible}
+          enabled={danmakuOn}
+          variant="hero"
+        />
       </header>
 
       <main className="wrap guest-content">

@@ -2984,6 +2984,122 @@ code {
   }
 }
 
+/* ---------- danmaku ---------- */
+
+.hero-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.danmaku-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: 99px;
+  border: 1px solid var(--line2);
+  background: rgba(23, 16, 9, 0.5);
+  color: var(--mut);
+  font-size: 12px;
+  font-weight: 700;
+  backdrop-filter: blur(6px);
+}
+
+.danmaku-toggle.on,
+.ctl.on {
+  border-color: rgba(242, 178, 92, 0.55);
+  color: var(--amber2);
+  background: rgba(232, 131, 58, 0.14);
+}
+
+.danmaku-layer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  overflow: hidden;
+  pointer-events: none;
+  contain: layout paint;
+  --lane-h: 42px;
+  height: calc(var(--danmaku-lanes, 4) * var(--lane-h));
+}
+
+.danmaku-screen {
+  top: clamp(70px, 17vh, 170px);
+  --lane-h: clamp(34px, 4.3vh, 46px);
+}
+
+.danmaku-hero {
+  top: clamp(108px, 20vh, 190px);
+  --lane-h: 36px;
+}
+
+.danmaku-item {
+  position: absolute;
+  left: 100%;
+  top: calc(var(--lane) * var(--lane-h));
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35em;
+  max-width: none;
+  white-space: nowrap;
+  color: var(--paper);
+  font-weight: 700;
+  line-height: 1.35;
+  padding: 2px 11px;
+  border-radius: 8px;
+  background: rgba(23, 16, 9, 0.34);
+  text-shadow:
+    -1px -1px 0 rgba(14, 8, 3, 0.9),
+    1px -1px 0 rgba(14, 8, 3, 0.9),
+    -1px 1px 0 rgba(14, 8, 3, 0.9),
+    1px 1px 0 rgba(14, 8, 3, 0.9),
+    0 2px 8px rgba(0, 0, 0, 0.65);
+  will-change: transform;
+}
+
+.danmaku-screen .danmaku-item {
+  font-size: clamp(19px, 2.6vw, 34px);
+}
+
+.danmaku-hero .danmaku-item {
+  font-size: 19px;
+  padding: 1px 9px;
+}
+
+.danmaku-nick {
+  font-size: 0.68em;
+  color: var(--amber2);
+  font-weight: 700;
+  flex: none;
+}
+
+.danmaku-body {
+  font-family: var(--serif);
+}
+
+.danmaku-item.measuring {
+  left: 0;
+  visibility: hidden;
+  animation: none !important;
+}
+
+.danmaku-item.ready {
+  animation: danmakuMove var(--duration) linear forwards;
+}
+
+.danmaku-item.paused,
+.danmaku-layer.paused .danmaku-item.ready {
+  animation-play-state: paused !important;
+}
+
+@keyframes danmakuMove {
+  from { transform: translateX(0); }
+  to { transform: translateX(calc(0px - var(--distance))); }
+}
+
 /* ---------- reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
@@ -3003,6 +3119,9 @@ code {
   }
   .hero-bg-current {
     animation: none !important;
+  }
+  .danmaku-layer {
+    display: none !important;
   }
 }
 
@@ -3083,6 +3202,20 @@ code {
   }
   .screen-caption .cb b {
     font-size: 15px;
+  }
+  .danmaku-hero {
+    top: 118px;
+    --lane-h: 33px;
+  }
+  .danmaku-hero .danmaku-item {
+    font-size: 17px;
+  }
+  .danmaku-screen {
+    top: 74px;
+    --lane-h: 32px;
+  }
+  .danmaku-screen .danmaku-item {
+    font-size: 18px;
   }
   .newtag {
     right: 14px;
