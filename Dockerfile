@@ -2,7 +2,7 @@ FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
 
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY frontend ./
 RUN npm run build
 
@@ -18,7 +18,6 @@ LABEL org.opencontainers.image.title="追忆 Afterglow" \
       org.opencontainers.image.description="Self-hosted QR photo collection and live wall for gatherings."
 
 ENV PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
     CONFIG_DIR=/app/config \
     UPLOAD_DIR=/app/data \
     PORT=8000
@@ -31,12 +30,17 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
+# Dependencies first, source second: code-only changes reuse the
+# dependency layer instead of reinstalling every package.
 COPY pyproject.toml README.md ./
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install $(python -c "import tomllib; print(' '.join(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']))")
+
 COPY afterglow ./afterglow
 COPY --from=frontend /app/afterglow/static ./afterglow/static
 COPY third-party ./third-party
 
-RUN pip install --no-cache-dir . \
+RUN pip install --no-cache-dir --no-deps . \
     && mkdir -p /app/config /app/data \
     && useradd --create-home --uid 10001 appuser \
     && chown -R appuser:appuser /app
