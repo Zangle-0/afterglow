@@ -56,7 +56,7 @@ and upload. Everything is stored in the two local folders above
 back those up and you have backed up Afterglow.
 
 Prefer pinning a version? Use a release tag instead of `latest`, e.g.
-`docker.io/zangle/afterglow:0.10.0`.
+`docker.io/zangle/afterglow:0.11.0`.
 
 ## What it does
 
@@ -71,12 +71,15 @@ Prefer pinning a version? Use a release tag instead of `latest`, e.g.
 - **Metadata-safe processing** — per-event switch (default on) strips
   GPS and device metadata with a strict allow-list before anything is
   published.
-- **Gallery + big screen** — masonry gallery with lightbox (pinch zoom,
-  fullscreen), and a slideshow view for a TV or projector that mixes
-  featured photos and guestbook cards. Videos stay in the gallery and
-  never interrupt the slideshow.
-- **Guestbook wall** — guests post short messages straight to the wall;
-  the host can delete and restore them.
+- **Gallery + big screen** — a rotating hero photo, masonry gallery
+  with lightbox (pinch zoom, fullscreen), and a slideshow view for a
+  TV or projector. Videos stay in the gallery and never interrupt the
+  slideshow.
+- **Danmaku guestbook** — guest messages float across the big screen
+  and the gallery hero in real time (can be switched off); the host
+  can delete and restore them.
+- **Chinese / English UI** — follows the browser language, switchable
+  in one tap.
 - **Host tools** — featured picks, archive toggle, per-event stats,
   original downloads, and a streaming ZIP export grouped by uploader.
 - **Video handling** — uploads are transcoded to a 720p preview
@@ -88,13 +91,13 @@ Prefer pinning a version? Use a release tag instead of `latest`, e.g.
 Captured from a local instance with synthetic demo data.
 
 ![Guest gallery on mobile](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/guest-gallery-mobile.png)
-*Guest gallery on mobile: masonry photos/live photos, guestbook cards, uploader filters.*
+*Guest gallery on mobile: rotating hero with danmaku, masonry photos/live photos, uploader filters.*
 
 ![Upload queue](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/upload-queue.png)
 *Guest upload queue: per-file progress, processing states and retry.*
 
 ![Big screen](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/big-screen.png)
-*Big-screen slideshow: featured photos interleaved with guestbook cards, QR corner, progress bar.*
+*Big-screen slideshow: featured photos with danmaku messages, QR corner, progress bar.*
 
 ![Host admin](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/host-admin.png)
 *Host admin: QR code, stats, featured picks, guestbook moderation, ZIP export.*
