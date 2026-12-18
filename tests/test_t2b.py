@@ -501,7 +501,10 @@ def test_delete_during_photo_processing_does_not_resurrect(env, monkeypatch):
     assert row["status"] == "deleted"
     assert db.list_variants(upload_id) == []
     published = (
-        settings.data_dir / "events" / event_id / "published" / str(upload_id)
+        settings.data_dir
+        / db.get_event(event_id)["dir_name"]
+        / ".published"
+        / str(upload_id)
     )
     assert not published.exists() or list(published.iterdir()) == []
     assert client.get(
@@ -550,7 +553,10 @@ def test_delete_during_video_processing_does_not_resurrect(env, tmp_path, monkey
     assert row["status"] == "deleted"
     assert db.list_variants(upload_id) == []
     published = (
-        settings.data_dir / "events" / event_id / "published" / str(upload_id)
+        settings.data_dir
+        / db.get_event(event_id)["dir_name"]
+        / ".published"
+        / str(upload_id)
     )
     assert not published.exists() or list(published.iterdir()) == []
     for kind in ("preview", "poster", "poster_thumb"):
@@ -626,7 +632,8 @@ def test_delete_video_removes_all_variants_and_sweep_orphans(env, tmp_path):
     db = Database(settings.db_path)
     row = db.get_upload(resp.json()["upload_id"])
     token = row["media_token"]
-    published_dir = settings.data_dir / "events" / event_id / "published" / str(row["id"])
+    event_dir = settings.data_dir / db.get_event(event_id)["dir_name"]
+    published_dir = event_dir / ".published" / str(row["id"])
     assert len(list(published_dir.iterdir())) == 3
 
     deleted = client.post(
@@ -639,7 +646,7 @@ def test_delete_video_removes_all_variants_and_sweep_orphans(env, tmp_path):
     assert (settings.data_dir / row["stored_path"]).is_file()
 
     # Orphan video variant is removed by sweep.
-    orphan_dir = settings.data_dir / "events" / event_id / "published" / "999"
+    orphan_dir = event_dir / ".published" / "999"
     orphan_dir.mkdir(parents=True)
     (orphan_dir / "preview.mp4").write_bytes(b"orphan")
     result = pipeline.sweep_event(db, settings.data_dir, event_id)
@@ -748,8 +755,8 @@ def test_restart_resumes_running_task_to_completion(tmp_path, monkeypatch):
     settings = Settings()
     db = Database(settings.db_path)
     event = db.create_event("ev1", "Resume", None)
-    stored = data_dir / "events" / event["id"] / "uploads" / "Alex" / "a.jpg"
-    stored.parent.mkdir(parents=True)
+    stored = data_dir / event["dir_name"] / "a.jpg"
+    stored.parent.mkdir(parents=True, exist_ok=True)
     payload = jpeg_bytes()
     stored.write_bytes(payload)
     upload_id = db.add_upload(
@@ -859,7 +866,8 @@ def test_chunk_upload_out_of_order_duplicate_and_hash(env):
     row = db.get_upload(upload["id"])
     stored = settings.data_dir / row["stored_path"]
     assert hashlib.sha256(stored.read_bytes()).hexdigest() == hashlib.sha256(payload).hexdigest()
-    assert not (settings.data_dir / "events" / event_id / "partial" / session_id).exists()
+    event_dir = settings.data_dir / db.get_event(event_id)["dir_name"]
+    assert not (event_dir / ".partial" / session_id).exists()
     assert db.get_upload_session(event_id, session_id)["state"] == "completed"
 
 
@@ -960,7 +968,8 @@ def test_chunk_session_wrong_event_and_closed_and_expired(env, tmp_path):
     )
     conn.commit()
     conn.close()
-    partial = settings.data_dir / "events" / event_id / "partial" / session_id
+    event_dir = settings.data_dir / Database(settings.db_path).get_event(event_id)["dir_name"]
+    partial = event_dir / ".partial" / session_id
     assert partial.is_dir()
     result = sessions.sweep_expired_sessions(Database(settings.db_path), settings.data_dir)
     assert result["expired"] >= 1
@@ -981,7 +990,7 @@ def test_chunk_session_wrong_event_and_closed_and_expired(env, tmp_path):
     init2 = init_upload(client, event_id, "b.jpg", 10)
     sid2 = init2.json()["session_id"]
     assert put_chunk(client, event_id, sid2, 0, b"0123456789").status_code == 200
-    partial2 = settings.data_dir / "events" / event_id / "partial" / sid2
+    partial2 = event_dir / ".partial" / sid2
     assert partial2.is_dir()
     client.post(f"/api/v1/admin/events/{event_id}/toggle-upload")
     assert not partial2.exists()
@@ -1112,7 +1121,7 @@ def test_expired_session_swept_on_startup(tmp_path, monkeypatch):
         expires_at="2020-01-01T00:00:00Z",
     )
     sessions.write_chunk(data_dir, event["id"], session_id, 0, b"0123456789")
-    partial = data_dir / "events" / event["id"] / "partial" / session_id
+    partial = data_dir / event["dir_name"] / ".partial" / session_id
     assert partial.is_dir()
 
     TestClient(create_app(settings))
@@ -1434,7 +1443,8 @@ def test_complete_validation_failures_abort_session_and_cleanup(env):
         assert response.json()["error"]["code"] == code
         db = Database(settings.db_path)
         assert db.get_upload_session(event_id, session_id)["state"] == "aborted"
-        partial = settings.data_dir / "events" / event_id / "partial" / session_id
+        event_dir = settings.data_dir / db.get_event(event_id)["dir_name"]
+        partial = event_dir / ".partial" / session_id
         assert not partial.exists()
         repeat = complete_upload(client, event_id, session_id)
         assert repeat.status_code == 409
@@ -1450,10 +1460,10 @@ def test_complete_validation_failures_abort_session_and_cleanup(env):
         s1, complete_upload(client, event_id, s1), 400, "unsupported_type"
     )
 
-    original_limit = settings.max_upload_bytes
-    settings.max_upload_bytes = 10
     payload = jpeg_bytes()
     s2 = init_upload(client, event_id, "over.jpg", len(payload)).json()["session_id"]
+    original_limit = settings.max_upload_bytes
+    settings.max_upload_bytes = 10
     assert put_chunk(client, event_id, s2, 0, payload).status_code == 200
     check_aborted(
         s2, complete_upload(client, event_id, s2), 413, "file_too_large"
@@ -1861,7 +1871,7 @@ def test_event_page_lan_only_and_public_qr_modes(env, monkeypatch):
 
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.com/album")
     settings2 = Settings()
-    client2 = TestClient(create_app(settings2))
+    client2 = TestClient(create_app(settings2), base_url="https://testserver")
     login(client2)
     both_detail = client2.get(f"/api/v1/admin/events/{event_id}").json()
     assert both_detail["guest_urls"]["lan"].endswith(f"/e/{event_id}")

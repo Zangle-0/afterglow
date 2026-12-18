@@ -383,7 +383,8 @@ def test_delete_removes_variants_and_restore_regenerates(env):
     db = db_of(settings)
     row = db.get_upload(body["upload_id"])
     token = row["media_token"]
-    published_dir = settings.data_dir / "events" / event_id / "published" / str(row["id"])
+    event_dir = settings.data_dir / db.get_event(event_id)["dir_name"]
+    published_dir = event_dir / ".published" / str(row["id"])
     assert len(list(published_dir.iterdir())) == 4
 
     resp = client.post(
@@ -414,13 +415,14 @@ def test_sweep_removes_orphans_on_restart(env, caplog):
     body = upload(client, event_id, jpeg_bytes())
     db = db_of(settings)
     row = db.get_upload(body["upload_id"])
-    published_dir = settings.data_dir / "events" / event_id / "published" / str(row["id"])
+    event_dir = settings.data_dir / db.get_event(event_id)["dir_name"]
+    published_dir = event_dir / ".published" / str(row["id"])
 
     orphan = published_dir / "orphan.jpg"
     orphan.write_bytes(b"orphan")
     leftover = published_dir / ("thumb.jpg" + ".fussel-tmp")
     leftover.write_bytes(b"partial")
-    stray_dir = settings.data_dir / "events" / event_id / "published" / "999"
+    stray_dir = event_dir / ".published" / "999"
     stray_dir.mkdir(parents=True)
     (stray_dir / "publish.jpg").write_bytes(b"stray")
 

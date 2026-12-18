@@ -16,6 +16,7 @@ import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import layout
 from .db import (
     SESSION_ABORTED,
     SESSION_COMPLETING,
@@ -60,16 +61,41 @@ def chunk_count(total_size: int, chunk_size: int = CHUNK_SIZE) -> int:
     return math.ceil(total_size / chunk_size)
 
 
-def partial_dir(data_dir: Path, event_id: str, session_id: str) -> Path:
-    return data_dir / "events" / event_id / "partial" / session_id
+def partial_dir(
+    data_dir: Path,
+    event_id: str,
+    session_id: str,
+    *,
+    db: Database | None = None,
+) -> Path:
+    root = layout.event_root(db, data_dir, event_id)
+    if db is not None:
+        v2 = layout.is_layout_v2(db, data_dir, event_id)
+    else:
+        v2 = (root / layout.MANIFEST_NAME).is_file()
+    sub = layout.PARTIAL_DIR if v2 else "partial"
+    return root / sub / session_id
 
 
-def chunk_path(data_dir: Path, event_id: str, session_id: str, index: int) -> Path:
-    return partial_dir(data_dir, event_id, session_id) / f"{index}.part"
+def chunk_path(
+    data_dir: Path,
+    event_id: str,
+    session_id: str,
+    index: int,
+    *,
+    db: Database | None = None,
+) -> Path:
+    return partial_dir(data_dir, event_id, session_id, db=db) / f"{index}.part"
 
 
-def received_chunks(data_dir: Path, event_id: str, session_id: str) -> list[int]:
-    directory = partial_dir(data_dir, event_id, session_id)
+def received_chunks(
+    data_dir: Path,
+    event_id: str,
+    session_id: str,
+    *,
+    db: Database | None = None,
+) -> list[int]:
+    directory = partial_dir(data_dir, event_id, session_id, db=db)
     if not directory.is_dir():
         return []
     chunks = []
@@ -81,10 +107,16 @@ def received_chunks(data_dir: Path, event_id: str, session_id: str) -> list[int]
     return sorted(chunks)
 
 
-def received_bytes(data_dir: Path, event_id: str, session_id: str) -> int:
+def received_bytes(
+    data_dir: Path,
+    event_id: str,
+    session_id: str,
+    *,
+    db: Database | None = None,
+) -> int:
     total = 0
-    for index in received_chunks(data_dir, event_id, session_id):
-        path = chunk_path(data_dir, event_id, session_id, index)
+    for index in received_chunks(data_dir, event_id, session_id, db=db):
+        path = chunk_path(data_dir, event_id, session_id, index, db=db)
         try:
             total += path.stat().st_size
         except OSError:
@@ -93,9 +125,15 @@ def received_bytes(data_dir: Path, event_id: str, session_id: str) -> int:
 
 
 def write_chunk(
-    data_dir: Path, event_id: str, session_id: str, index: int, payload: bytes
+    data_dir: Path,
+    event_id: str,
+    session_id: str,
+    index: int,
+    payload: bytes,
+    *,
+    db: Database | None = None,
 ) -> list[int]:
-    path = chunk_path(data_dir, event_id, session_id, index)
+    path = chunk_path(data_dir, event_id, session_id, index, db=db)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
     try:
@@ -103,13 +141,17 @@ def write_chunk(
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
-    return received_chunks(data_dir, event_id, session_id)
+    return received_chunks(data_dir, event_id, session_id, db=db)
 
 
 def cleanup_assembled_temp(
-    data_dir: Path, event_id: str, session_id: str
+    data_dir: Path,
+    event_id: str,
+    session_id: str,
+    *,
+    db: Database | None = None,
 ) -> None:
-    directory = partial_dir(data_dir, event_id, session_id)
+    directory = partial_dir(data_dir, event_id, session_id, db=db)
     if not directory.is_dir():
         return
     for path in directory.glob(".assembled-*.tmp"):
@@ -119,8 +161,14 @@ def cleanup_assembled_temp(
             pass
 
 
-def cleanup_partial(data_dir: Path, event_id: str, session_id: str) -> None:
-    directory = partial_dir(data_dir, event_id, session_id)
+def cleanup_partial(
+    data_dir: Path,
+    event_id: str,
+    session_id: str,
+    *,
+    db: Database | None = None,
+) -> None:
+    directory = partial_dir(data_dir, event_id, session_id, db=db)
     shutil.rmtree(directory, ignore_errors=True)
     parent = directory.parent
     try:
@@ -139,7 +187,7 @@ def session_expired(session: dict, now: datetime | None = None) -> bool:
 
 def expire_session(db: Database, data_dir: Path, session: dict) -> None:
     db.set_session_state(session["id"], SESSION_EXPIRED)
-    cleanup_partial(data_dir, session["event_id"], session["id"])
+    cleanup_partial(data_dir, session["event_id"], session["id"], db=db)
 
 
 def abort_event_sessions(db: Database, data_dir: Path, event_id: str) -> int:
@@ -148,7 +196,7 @@ def abort_event_sessions(db: Database, data_dir: Path, event_id: str) -> int:
     for state in (SESSION_OPEN, SESSION_COMPLETING):
         for session in db.list_sessions(event_id=event_id, state=state):
             db.set_session_state(session["id"], SESSION_ABORTED)
-            cleanup_partial(data_dir, event_id, session["id"])
+            cleanup_partial(data_dir, event_id, session["id"], db=db)
             aborted += 1
     return aborted
 
@@ -171,13 +219,13 @@ def sweep_expired_sessions(
         ):
             db.set_session_state(session["id"], SESSION_OPEN)
             cleanup_assembled_temp(
-                data_dir, session["event_id"], session["id"]
+                data_dir, session["event_id"], session["id"], db=db
             )
             recovered_ids.append(session["id"])
     for session in db.list_sessions(state=SESSION_OPEN, event_id=event_id):
         if session_expired(session, current):
             db.set_session_state(session["id"], SESSION_EXPIRED)
-            cleanup_partial(data_dir, session["event_id"], session["id"])
+            cleanup_partial(data_dir, session["event_id"], session["id"], db=db)
             expired_ids.append(session["id"])
 
     # Remove partial directories that no longer belong to an unfinished
@@ -187,15 +235,15 @@ def sweep_expired_sessions(
         for state in (SESSION_OPEN, SESSION_COMPLETING)
         for s in db.list_sessions(state=state)
     }
-    events_root = data_dir / "events"
-    if event_id is not None:
-        candidate_dirs = (
-            [events_root / event_id] if events_root.is_dir() else []
+    candidate_events = [
+        row
+        for row in db.list_events()
+        if event_id is None or row["id"] == event_id
+    ]
+    for event_row in candidate_events:
+        partial_root = layout.partial_root(
+            db, data_dir, event_row["id"]
         )
-    else:
-        candidate_dirs = list(events_root.iterdir()) if events_root.is_dir() else []
-    for event_dir in candidate_dirs:
-        partial_root = event_dir / "partial"
         if not partial_root.is_dir():
             continue
         for session_dir in list(partial_root.iterdir()):

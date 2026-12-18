@@ -353,7 +353,7 @@ def test_admin_event_create_list_detail_and_guest_urls(env, monkeypatch):
     # A3: configured LAN/public base URLs flow into both admin and guest views.
     monkeypatch.setenv("LAN_BASE_URL", "http://192.168.1.10:8000")
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.com/album")
-    both = TestClient(create_app(Settings()))
+    both = TestClient(create_app(Settings()), base_url="https://testserver")
     login_api(both)
     both_detail = both.get(f"/api/v1/admin/events/{second['id']}").json()
     assert both_detail["guest_urls"] == {

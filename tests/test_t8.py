@@ -6,11 +6,14 @@ from __future__ import annotations
 
 import io
 import ipaddress
+import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
 import threading
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -18,7 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from afterglow import sessions
+from afterglow import layout, pipeline, sessions
 from afterglow.config import ConfigurationError, Settings
 from afterglow.db import Database
 from afterglow.main import create_app
@@ -537,3 +540,310 @@ def test_h5_startup_failure_is_clean_without_traceback(tmp_path):
     assert "PORT" in output
     assert "not-a-port" in output
     assert "Traceback" not in output
+
+
+def test_h6_event_directories_sanitize_and_collide(monkeypatch, tmp_path):
+    settings = _settings(monkeypatch, tmp_path)
+    app = create_app(settings)
+    client = TestClient(app)
+    assert (
+        client.post(
+            "/api/v1/admin/login", json={"password": "test-admin-password"}
+        ).status_code
+        == 204
+    )
+    first = client.post(
+        "/api/v1/admin/events", json={"name": "公司年会", "passcode": "secret"}
+    ).json()
+    db = Database(settings.db_path, settings.upload_dir)
+    first_db = db.get_event(first["id"])
+    date = first["created_at"][:10]
+    assert first_db["dir_name"] == f"{date}-公司年会"
+    second = client.post(
+        "/api/v1/admin/events", json={"name": "公司年会"}
+    ).json()
+    assert db.get_event(second["id"])["dir_name"] == f"{date}-公司年会-2"
+    special = client.post(
+        "/api/v1/admin/events", json={"name": " ../A:B?*  "}
+    ).json()
+    special_dir = db.get_event(special["id"])["dir_name"]
+    assert "/" not in special_dir and "\\" not in special_dir
+    assert ":" not in special_dir and "?" not in special_dir
+    root = settings.upload_dir / first_db["dir_name"]
+    manifest = json.loads(
+        (root / ".event.json").read_text(encoding="utf-8")
+    )
+    assert manifest["layout_version"] == 2
+    assert manifest["event_id"] == first["id"]
+    assert manifest["name"] == "公司年会"
+    assert manifest["created_date"] == date
+    assert manifest["exported_at"]
+    assert "passcode" not in json.dumps(manifest).lower()
+    assert "secret" not in json.dumps(manifest)
+
+    manual = db.create_event(
+        "manual-empty", "   ..   ", None
+    )
+    assert manual["dir_name"].endswith("-未命名活动")
+    reserved = db.create_event("manual-reserved", "CON", None)
+    assert "CON_" in reserved["dir_name"]
+    assert (settings.upload_dir / manual["dir_name"] / ".event.json").is_file()
+
+
+def test_h6_flat_originals_keep_names_and_add_collision_suffix(
+    monkeypatch, tmp_path
+):
+    client, settings, app, event_id = _client_and_event(
+        monkeypatch, tmp_path, name="Flat Uploads"
+    )
+    try:
+        payload = _jpeg_payload()
+        one = upload_bytes(
+            client,
+            event_id,
+            payload,
+            filename="IMG_0001.jpg",
+            nickname="Alex",
+        ).json()
+        two = upload_bytes(
+            client,
+            event_id,
+            payload,
+            filename="IMG_0001.jpg",
+            nickname="Mina",
+        ).json()
+        db = Database(settings.db_path, settings.upload_dir)
+        event = db.get_event(event_id)
+        root = settings.upload_dir / event["dir_name"]
+        row1 = db.get_upload(one["id"])
+        row2 = db.get_upload(two["id"])
+        assert row1["stored_path"] == f"{event['dir_name']}/IMG_0001.jpg"
+        assert row2["stored_path"] == f"{event['dir_name']}/IMG_0001-2.jpg"
+        assert (root / "IMG_0001.jpg").is_file()
+        assert (root / "IMG_0001-2.jpg").is_file()
+        assert not (root / "Alex").exists()
+        assert not (root / "Mina").exists()
+        variants = db.list_variants(one["id"])
+        assert variants
+        assert all(
+            v["path"].startswith(f"{event['dir_name']}/.published/{one['id']}/")
+            for v in variants
+        )
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def _seed_legacy_event(settings, *, event_id="ev_legacy", name="Legacy Event"):
+    db = Database(settings.db_path, settings.upload_dir)
+    with sqlite3.connect(settings.db_path) as conn:
+        conn.execute(
+            "INSERT INTO events (id, name, created_at, upload_open, "
+            "strip_metadata, dir_name) VALUES (?, ?, ?, 1, 1, NULL)",
+            (event_id, name, "2026-12-01T10:00:00Z"),
+        )
+    root = settings.upload_dir / "events" / event_id
+    img = _jpeg_payload()
+    upload_ids = []
+    for index, uploader in enumerate(("Alex", "Mina"), start=1):
+        orig_rel = f"events/{event_id}/uploads/{uploader}/stored-{index}.jpg"
+        orig = settings.upload_dir / orig_rel
+        orig.parent.mkdir(parents=True, exist_ok=True)
+        original_bytes = img + bytes([index])
+        orig.write_bytes(original_bytes)
+        uid = db.add_upload(
+            event_id=event_id,
+            uploader_label=uploader,
+            original_filename="IMG_0001.jpg",
+            stored_path=orig_rel,
+            size_bytes=len(original_bytes),
+            content_type="image/jpeg",
+            sha256=hashlib.sha256(original_bytes).hexdigest(),
+            kind="photo",
+            task_state="done",
+            status="active",
+        )
+        upload_ids.append(uid)
+        for kind in ("publish", "large", "medium", "thumb"):
+            rel = (
+                f"events/{event_id}/published/{uid}/{kind}.jpg"
+            )
+            path = settings.upload_dir / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            variant_bytes = img + kind.encode()
+            path.write_bytes(variant_bytes)
+            db.upsert_variant(
+                uid,
+                kind,
+                rel,
+                hashlib.sha256(variant_bytes).hexdigest(),
+                width=64,
+                height=48,
+                size_bytes=len(variant_bytes),
+            )
+    video_orig_rel = f"events/{event_id}/uploads/Alex/clip.mp4"
+    video_bytes = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32
+    video_orig = settings.upload_dir / video_orig_rel
+    video_orig.parent.mkdir(parents=True, exist_ok=True)
+    video_orig.write_bytes(video_bytes)
+    video_id = db.add_upload(
+        event_id=event_id,
+        uploader_label="Alex",
+        original_filename="clip.mp4",
+        stored_path=video_orig_rel,
+        size_bytes=len(video_bytes),
+        content_type="video/mp4",
+        sha256=hashlib.sha256(video_bytes).hexdigest(),
+        kind="video",
+        task_state="done",
+        status="active",
+    )
+    upload_ids.append(video_id)
+    for kind, name, payload in (
+        ("preview", "preview.mp4", b"\x00\x00\x00\x18ftypmp42preview"),
+        ("poster", "poster.jpg", img + b"poster"),
+        ("poster_thumb", "poster_thumb.jpg", img + b"pthumb"),
+    ):
+        rel = f"events/{event_id}/published/{video_id}/{name}"
+        path = settings.upload_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        db.upsert_variant(
+            video_id,
+            kind,
+            rel,
+            hashlib.sha256(payload).hexdigest(),
+            width=64,
+            height=48,
+            size_bytes=len(payload),
+        )
+    return db, upload_ids, root
+
+
+def test_h6_legacy_layout_migrates_and_media_works(monkeypatch, tmp_path):
+    settings = _settings(monkeypatch, tmp_path)
+    db, upload_ids, old_root = _seed_legacy_event(settings)
+    app = create_app(settings)
+    try:
+        event = db.get_event("ev_legacy")
+        assert event["dir_name"] == "2026-12-01-Legacy Event"
+        new_root = settings.upload_dir / event["dir_name"]
+        assert (new_root / ".event.json").is_file()
+        assert not old_root.exists()
+        assert (new_root / "IMG_0001.jpg").is_file()
+        assert (new_root / "IMG_0001-2.jpg").is_file()
+        for uid in upload_ids:
+            row = db.get_upload(uid)
+            assert row["stored_path"].startswith(f"{event['dir_name']}/")
+            variants = db.list_variants(uid)
+            assert all(
+                v["path"].startswith(f"{event['dir_name']}/.published/{uid}/")
+                for v in variants
+            )
+        client = TestClient(app)
+        assert (
+            client.post(
+                "/api/v1/admin/login",
+                json={"password": "test-admin-password"},
+            ).status_code
+            == 204
+        )
+        gallery = client.get("/api/v1/events/ev_legacy/gallery")
+        assert gallery.status_code == 200
+        assert len(gallery.json()["uploads"]) == 3
+        row = db.get_upload(upload_ids[0])
+        thumb = client.get(
+            f"/media/ev_legacy/{row['media_token']}/thumb"
+        )
+        assert thumb.status_code == 200
+        original = client.get(
+            f"/media/ev_legacy/{row['media_token']}/original"
+        )
+        assert original.status_code == 200
+        video_row = db.get_upload(upload_ids[-1])
+        assert video_row["kind"] == "video"
+        preview = client.get(
+            f"/media/ev_legacy/{video_row['media_token']}/preview"
+        )
+        assert preview.status_code == 200
+        assert preview.headers["content-type"].startswith("video/mp4")
+        zip_resp = client.get("/api/v1/admin/events/ev_legacy/export.zip")
+        assert zip_resp.status_code == 200
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def test_h6_migration_resumes_half_done_and_preserves_on_failure(
+    monkeypatch, tmp_path
+):
+    settings = _settings(monkeypatch, tmp_path)
+    db, upload_ids, old_root = _seed_legacy_event(
+        settings, event_id="ev_half", name="Half Done"
+    )
+    target = settings.upload_dir / "2026-12-01-Half Done"
+    target.mkdir(parents=True)
+    old_original = settings.upload_dir / db.get_upload(upload_ids[0])["stored_path"]
+    (target / "IMG_0001.jpg").write_bytes(old_original.read_bytes())
+
+    real_copy = layout._copy_file_if_needed
+
+    def fail_once(src, dst):
+        raise OSError("simulated failure")
+
+    monkeypatch.setattr(layout, "_copy_file_if_needed", fail_once)
+    result = layout.migrate_legacy_layout(db, settings.upload_dir)
+    assert result["failed"] >= 1
+    assert db.get_event("ev_half")["dir_name"] is None
+    assert db.get_upload(upload_ids[0])["stored_path"].startswith("events/ev_half/")
+    assert old_original.is_file()
+    monkeypatch.setattr(layout, "_copy_file_if_needed", real_copy)
+    result2 = layout.migrate_legacy_layout(db, settings.upload_dir)
+    assert result2["failed"] == 0
+    assert result2["moved"] >= 1
+    assert db.get_event("ev_half")["dir_name"] == "2026-12-01-Half Done"
+    assert (target / ".event.json").is_file()
+    assert (target / "IMG_0001-2.jpg").is_file()
+
+
+def test_h6_delete_published_rebuild_and_rename_keeps_dir(monkeypatch, tmp_path):
+    client, settings, app, event_id = _client_and_event(
+        monkeypatch, tmp_path, name="Rebuild Cache"
+    )
+    try:
+        payload = _jpeg_payload()
+        body = upload_bytes(
+            client, event_id, payload, filename="rebuild.jpg"
+        ).json()
+        db = Database(settings.db_path, settings.upload_dir)
+        event = db.get_event(event_id)
+        old_dir = event["dir_name"]
+        root = settings.upload_dir / old_dir
+        assert (root / ".published").is_dir()
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+        shutil.rmtree(root / ".published")
+        result = pipeline.sweep_event(db, settings.upload_dir, event_id)
+        assert set(v["kind"] for v in db.list_variants(body["id"])) >= {
+            "publish",
+            "large",
+            "medium",
+            "thumb",
+        }
+        assert (root / ".published" / str(body["id"])).is_dir()
+
+        renamed = db.rename_event(event_id, "Renamed Activity")
+        assert renamed["name"] == "Renamed Activity"
+        assert renamed["dir_name"] == old_dir
+        manifest = json.loads(
+            (root / ".event.json").read_text(encoding="utf-8")
+        )
+        assert manifest["name"] == "Renamed Activity"
+        assert root.is_dir()
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)

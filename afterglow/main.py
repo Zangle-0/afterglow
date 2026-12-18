@@ -21,7 +21,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import api, pipeline, security, sessions, video
+from . import api, layout, pipeline, security, sessions, video
 from .config import ConfigurationError, Settings, get_settings
 from .db import STATUS_ACTIVE, STATUS_DELETED, Database
 from .tasks import TaskWorker
@@ -121,6 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     _prepare_storage_layout(settings)
     db = Database(settings.db_path, settings.upload_dir)
+    layout.migrate_legacy_layout(db, settings.upload_dir)
 
     app = FastAPI(title="追忆 (afterglow)", docs_url=None, redoc_url=None)
     app.state.settings = settings

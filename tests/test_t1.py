@@ -11,9 +11,11 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+from pathlib import Path
 from fastapi.testclient import TestClient
 
 from afterglow.config import Settings
+from afterglow.db import Database
 from afterglow.main import create_app
 from support import (
     api_create_event,
@@ -45,6 +47,11 @@ def login(client: TestClient) -> None:
 
 def create_event(client: TestClient, name="Dinner", passcode="") -> str:
     return api_create_event(client, name=name, passcode=passcode)
+
+
+def event_root(settings, event_id: str) -> Path:
+    db = Database(settings.db_path)
+    return settings.data_dir / db.get_event(event_id)["dir_name"]
 
 
 def test_healthz(env):
@@ -82,9 +89,9 @@ def test_upload_chain_jpeg(env):
     assert body["size_bytes"] == len(JPEG_BYTES)
     assert body["content_type"] == "image/jpeg"
 
-    stored = list((settings.data_dir / "events" / event_id / "uploads" / "Alex").glob("*.jpg"))
-    assert len(stored) == 1
-    assert stored[0].read_bytes() == JPEG_BYTES
+    stored = event_root(settings, event_id) / "IMG_0001.jpg"
+    assert stored.is_file()
+    assert stored.read_bytes() == JPEG_BYTES
 
     conn = sqlite3.connect(settings.db_path)
     rows = conn.execute("SELECT event_id, uploader_label, size_bytes FROM uploads").fetchall()
@@ -104,8 +111,8 @@ def test_upload_png_and_guest_page(env):
         client, event_id, PNG_BYTES, filename="shot.png", nickname=""
     )
     assert resp.json()["ok"] is True
-    stored = list((settings.data_dir / "events" / event_id / "uploads" / "guest").glob("*.png"))
-    assert len(stored) == 1
+    stored = event_root(settings, event_id) / "shot.png"
+    assert stored.is_file()
 
 
 def test_rejects_non_image_without_leaving_file(env):
@@ -152,8 +159,8 @@ def test_magic_bytes_beat_filename(env):
     )
     assert resp.json()["ok"] is True
     assert resp.json()["content_type"] == "image/png"
-    stored = list((settings.data_dir / "events" / event_id / "uploads" / "Alex").glob("*.png"))
-    assert len(stored) == 1
+    stored = event_root(settings, event_id) / "lying.png"
+    assert stored.is_file()
 
 
 def test_passcode_event(env):
@@ -208,7 +215,7 @@ def test_originals_not_served_over_http(env):
     event_id = create_event(client)
     resp = upload_bytes(client, event_id, JPEG_BYTES, filename="a.jpg", nickname="Alex")
     assert resp.status_code == 200
-    stored = next((settings.data_dir / "events" / event_id).rglob("*.jpg"))
+    stored = next(event_root(settings, event_id).glob("*.jpg"))
     rel = stored.relative_to(settings.data_dir).as_posix()
     for guess in (f"/data/{rel}", f"/{rel}", f"/events/{event_id}/uploads/Alex/{stored.name}"):
         resp = client.get(guess)

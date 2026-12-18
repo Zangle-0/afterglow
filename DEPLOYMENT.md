@@ -70,12 +70,20 @@ The two directories are the complete self-hosted state:
   tasks, sessions, messages).
 - `config/afterglow.env` — optional `KEY=VALUE` config file; environment
   variables take precedence. Missing file is skipped.
-- `data/events/<event_id>/uploads/<uploader>/...` — original uploaded
-  files (host-only download), plus live motion sources (`*_motion.*`).
-- `data/events/<event_id>/published/<upload_id>/...` — published
-  variants (`publish`/`large`/`medium`/`thumb`; video `preview`/`poster`/
-  `poster_thumb`; live static four + `preview`).
-- `data/events/<event_id>/partial/<session_id>/...` — unfinished chunks.
+- `data/<YYYY-MM-DD>-<event name>/` — v2 event directory
+  (name cleaned, collisions get `-2`, `-3`). Contains:
+  - `.event.json` — layout version/event manifest (no passcode or secrets);
+  - `<original files>` — originals flat in the event root, keeping the
+    guest's filename (duplicates get `-2`, `-3`); live motion source is
+    `<original stem>_motion.mp4` beside it;
+  - `.published/<upload_id>/...` — published variants (`publish`/`large`/
+    `medium`/`thumb`; video `preview`/`poster`/`poster_thumb`; live static
+    four + `preview`). **`.published` is a regenerable cache and may be
+    deleted**; startup sweep rebuilds it from originals;
+  - `.partial/<session_id>/...` — unfinished chunks.
+- Legacy `data/events/<event_id>/...` layouts are migrated automatically
+  at startup (originals become flat/renamed, `published` → `.published`,
+  `partial` → `.partial`); `.event.json` marks a completed event migration.
 
 Legacy compatibility: only setting `DATA_DIR` keeps the old single-dir
 layout (database and uploads together, no migration). On a new layout

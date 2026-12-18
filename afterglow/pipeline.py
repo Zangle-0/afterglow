@@ -26,6 +26,7 @@ from pillow_heif import register_heif_opener
 from fussel_privacy import TEMPORARY_SUFFIX, remove_location
 
 from . import db as db_module
+from . import layout
 from . import metadata as meta
 from . import video as video_module
 from .db import Database
@@ -82,8 +83,10 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _published_dir(upload_dir: Path, event_id: str, upload_id: int) -> Path:
-    return upload_dir / "events" / event_id / "published" / str(upload_id)
+def _published_dir(
+    db: Database, upload_dir: Path, event_id: str, upload_id: int
+) -> Path:
+    return layout.published_root(db, upload_dir, event_id) / str(upload_id)
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -98,6 +101,7 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 
 def _write_renditions(
+    db: Database,
     upload_dir: Path,
     upload: dict,
     renditions: dict[str, tuple[str, bytes, int, int]],
@@ -107,7 +111,9 @@ def _write_renditions(
     Existing variants stay untouched if staging fails; once all new files are
     written, old files are moved aside and restored if any replace fails.
     """
-    directory = _published_dir(upload_dir, upload["event_id"], upload["id"])
+    directory = _published_dir(
+        db, upload_dir, upload["event_id"], upload["id"]
+    )
     directory.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex
     staged: list[tuple[Path, Path, tuple]] = []
@@ -376,7 +382,9 @@ def _variants_present(db: Database, upload_dir: Path, upload: dict) -> bool:
 
 def _remove_variant_files(db: Database, upload_dir: Path, upload: dict) -> int:
     removed = 0
-    directory = _published_dir(upload_dir, upload["event_id"], upload["id"])
+    directory = _published_dir(
+        db, upload_dir, upload["event_id"], upload["id"]
+    )
     if directory.is_dir():
         for path in sorted(directory.iterdir()):
             if path.is_file():
@@ -753,7 +761,7 @@ def _process_live_bundle(
     if current is None or current["status"] == db_module.STATUS_DELETED:
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     try:
-        variants = _write_renditions(upload_dir, upload, renditions)
+        variants = _write_renditions(db, upload_dir, upload, renditions)
     except Exception as exc:
         log.warning("live %s: publish failed: %s", upload_id, exc)
         return fail_live("storage_unavailable")
@@ -795,7 +803,24 @@ def _merge_video_into_photo(
     probe = _open_image(photo_data)
     original_exif, _xmp, icc = _image_exif_info(photo_data, kind, probe)
     taken_at = _extract_taken_at(probe)
-    # Remove the temporary video row/variants; keep the MOV original as motion source.
+    # Remove the temporary video row/variants; keep the moving source as
+    # <photo stem>_motion.mp4 in the same directory as the photo.
+    motion_rel = video["stored_path"]
+    if layout.is_layout_v2(db, upload_dir, photo["event_id"]):
+        photo_root = layout.event_root(
+            db, upload_dir, photo["event_id"]
+        )
+        photo_path = upload_dir / photo["stored_path"]
+        motion_path = photo_root / (photo_path.stem + "_motion.mp4")
+        old_video_path = upload_dir / video["stored_path"]
+        try:
+            if old_video_path.is_file() and old_video_path.resolve() != motion_path.resolve():
+                old_video_path.replace(motion_path)
+            motion_rel = motion_path.relative_to(upload_dir).as_posix()
+        except OSError:
+            return _fail(
+                db, upload_dir, photo, sha256=None, error="storage_unavailable"
+            )
     _remove_variant_files(db, upload_dir, video)
     db.remove_upload_record(video["id"])
     if photo.get("status") == db_module.STATUS_DELETED:
@@ -806,7 +831,7 @@ def _merge_video_into_photo(
         photo,
         data=photo_data,
         kind=kind,
-        motion_rel=video["stored_path"],
+        motion_rel=motion_rel,
         motion_bytes=None,
         strip_metadata=strip_metadata,
         taken_at=taken_at,
@@ -929,7 +954,7 @@ def process_upload(
     if current is None or current["status"] == db_module.STATUS_DELETED:
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     try:
-        variants = _write_renditions(upload_dir, upload, renditions)
+        variants = _write_renditions(db, upload_dir, upload, renditions)
     except Exception as exc:
         log.warning("upload %s: publish failed: %s", upload_id, exc)
         return _fail(db, upload_dir, upload, sha256=digest, error="storage_unavailable")
@@ -1122,7 +1147,7 @@ def _process_video(
     if current is None or current["status"] == db_module.STATUS_DELETED:
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     try:
-        variants = _write_renditions(upload_dir, upload, renditions)
+        variants = _write_renditions(db, upload_dir, upload, renditions)
     except Exception as exc:
         log.warning("video %s: publish failed: %s", upload_id, exc)
         return _fail(db, upload_dir, upload, sha256=digest, error="storage_unavailable")
@@ -1222,7 +1247,7 @@ def sweep_event(
         for variant in db.list_variants(upload["id"]):
             expected.add((upload_dir / variant["path"]).resolve())
 
-    published_root = upload_dir / "events" / event_id / "published"
+    published_root = layout.published_root(db, upload_dir, event_id)
     if published_root.is_dir():
         for path in sorted(published_root.rglob("*"), reverse=True):
             if path.is_file() and path.resolve() not in expected:

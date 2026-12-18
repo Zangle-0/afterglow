@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS events (
     passcode_hash TEXT,
     upload_open   INTEGER NOT NULL DEFAULT 1,
     archived      INTEGER NOT NULL DEFAULT 0,
-    strip_metadata INTEGER NOT NULL DEFAULT 1
+    strip_metadata INTEGER NOT NULL DEFAULT 1,
+    dir_name      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS uploads (
@@ -149,6 +150,9 @@ _T4_UPLOAD_COLUMNS = {"featured": "INTEGER NOT NULL DEFAULT 0"}
 # Columns added by the T6 migration (F-2 / D-1 / F-3 internal motion source).
 _T6_EVENT_COLUMNS = {"strip_metadata": "INTEGER NOT NULL DEFAULT 1"}
 _T6_UPLOAD_COLUMNS = {"ready_at": "TEXT", "motion_path": "TEXT"}
+
+# Columns added by T8 H-6 (human-readable event directories).
+_T8_EVENT_COLUMNS = {"dir_name": "TEXT"}
 
 # Opaque incremental cursor baseline (ready_at | id) used before any row exists.
 UPLOAD_SINCE_BASELINE = "1970-01-01T00:00:00Z|0"
@@ -263,11 +267,16 @@ class Database:
         for column, definition in {
             **_T4_EVENT_COLUMNS,
             **_T6_EVENT_COLUMNS,
+            **_T8_EVENT_COLUMNS,
         }.items():
             if column not in event_columns:
                 conn.execute(
                     f"ALTER TABLE events ADD COLUMN {column} {definition}"
                 )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_events_dir_name"
+            " ON events(dir_name) WHERE dir_name IS NOT NULL"
+        )
         # T6 D-1:存量 active 行回填 created_at；幂等。
         conn.execute(
             "UPDATE uploads SET ready_at = created_at"
@@ -343,7 +352,71 @@ class Database:
                     1 if strip_metadata else 0,
                 ),
             )
+        event = self.get_event(event_id)
+        from . import layout
+
+        try:
+            layout.create_event_directory(self, self.upload_dir, event)
+        except Exception:
+            # Do not leave an event row without its directory if allocation
+            # failed; callers still get a clear failure.
+            with self._connect() as conn:
+                conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
+            raise
         return self.get_event(event_id)
+
+    def set_event_dir_name(self, event_id: str, dir_name: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE events SET dir_name = ? WHERE id = ?",
+                (dir_name, event_id),
+            )
+
+    def rename_event(self, event_id: str, name: str) -> dict | None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE events SET name = ? WHERE id = ?", (name, event_id)
+            )
+        event = self.get_event(event_id)
+        if event is not None and event.get("dir_name"):
+            from . import layout
+
+            layout.write_event_manifest(self, self.upload_dir, event_id)
+        return event
+
+    def migrate_event_layout(
+        self,
+        event_id: str,
+        dir_name: str,
+        upload_updates: list[tuple[str, str | None, int]],
+        variant_updates: list[tuple[str, int, str]],
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conflict = conn.execute(
+                "SELECT id FROM events WHERE dir_name = ? AND id != ?",
+                (dir_name, event_id),
+            ).fetchone()
+            if conflict is not None:
+                raise RuntimeError(
+                    f"dir_name collision for {event_id}: {dir_name}"
+                )
+            conn.execute(
+                "UPDATE events SET dir_name = ? WHERE id = ?",
+                (dir_name, event_id),
+            )
+            for stored_path, motion_path, upload_id in upload_updates:
+                conn.execute(
+                    "UPDATE uploads SET stored_path = ?, motion_path = ?"
+                    " WHERE id = ? AND event_id = ?",
+                    (stored_path, motion_path, upload_id, event_id),
+                )
+            for path, upload_id, kind in variant_updates:
+                conn.execute(
+                    "UPDATE variants SET path = ?"
+                    " WHERE upload_id = ? AND kind = ?",
+                    (path, upload_id, kind),
+                )
 
     def get_event(self, event_id: str) -> dict | None:
         with self._connect() as conn:

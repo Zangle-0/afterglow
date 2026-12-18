@@ -75,6 +75,9 @@ Captured from a local instance with synthetic demo data.
   published images strip GPS and device metadata by default (strict
   allow-list). Each event can opt out at creation time; the choice is
   then fixed. HEIC is converted to JPEG, videos get a 720p preview.
+  Storage layout v2 uses readable `<date>-<event name>/` directories
+  with `.event.json`, flat originals, and hidden deletable `.published`
+  cache / `.partial` directories; legacy layouts migrate on startup.
 - **Host tools** — moderation (delete/restore with undo), featured
   picks, archive, per-uploader ZIP export, original downloads, stats.
 - **Bilingual UI** — English and Simplified Chinese; follows the

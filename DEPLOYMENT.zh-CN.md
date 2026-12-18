@@ -47,9 +47,12 @@ server {
 
 - `config/afterglow.db` —— SQLite 数据库（活动、上传、变体、任务、会话、留言）。
 - `config/afterglow.env` —— 可选的 `KEY=VALUE` 配置文件；环境变量优先。文件缺失时跳过。
-- `data/events/<event_id>/uploads/<uploader>/...` —— 上传原文件（仅主持人下载），以及 live 动态源（`*_motion.*`）。
-- `data/events/<event_id>/published/<upload_id>/...` —— 已发布变体（`publish`/`large`/`medium`/`thumb`；视频 `preview`/`poster`/`poster_thumb`；live 静态四档 + `preview`）。
-- `data/events/<event_id>/partial/<session_id>/...` —— 未完成分片。
+- `data/<YYYY-MM-DD>-<活动名>/` —— v2 活动目录（名称已清洗，同名加 `-2`、`-3`）。包含：
+  - `.event.json` —— 布局版本与活动清单（不含口令与密钥）；
+  - `<原图文件>` —— 原图平铺在活动目录根下、保留访客原名（重名加 `-2`、`-3`）；实况动态源同目录同主名 `<原图主名>_motion.mp4`；
+  - `.published/<upload_id>/...` —— 派生变体（`publish`/`large`/`medium`/`thumb`；视频 `preview`/`poster`/`poster_thumb`；实况静态四档 + `preview`）。**`.published` 是可再生缓存，可删除**；启动清扫会按原图重建；
+  - `.partial/<session_id>/...` —— 未完成分片。
+- 旧 `data/events/<event_id>/...` 布局在启动时自动迁移（原图平铺改名、`published` → `.published`、`partial` → `.partial`）；`.event.json` 存在表示该活动迁移完成。
 
 旧布局兼容：只设置 `DATA_DIR` 时保持旧单目录布局（数据库与上传同目录、不迁移）。新布局启动时，若 `UPLOAD_DIR/afterglow.db` 存在而 `CONFIG_DIR/afterglow.db` 不存在，数据库（连同 `-wal`/`-shm`）会自动移入 `CONFIG_DIR` 并在日志打印两个路径；原文件留在原地。若两个数据库都存在，启动会拒绝并在错误中给出两个路径、两者都不覆盖。
 

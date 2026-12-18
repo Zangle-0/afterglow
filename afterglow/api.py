@@ -20,7 +20,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import pipeline, security, sessions
+from . import layout, pipeline, security, sessions
 from . import video as video_module
 from .config import Settings
 from .db import (
@@ -1268,11 +1268,18 @@ def register_api_routes(
             )
         try:
             received = sessions.write_chunk(
-                settings.upload_dir, event_id, session_id, index, payload
+                settings.upload_dir,
+                event_id,
+                session_id,
+                index,
+                payload,
+                db=db,
             )
             db.update_session_received(
                 session_id,
-                sessions.received_bytes(settings.upload_dir, event_id, session_id),
+                sessions.received_bytes(
+                    settings.upload_dir, event_id, session_id, db=db
+                ),
             )
         except OSError:
             return api_error(
@@ -1298,7 +1305,7 @@ def register_api_routes(
             "total_size": session["total_size"],
             "chunk_size": session["chunk_size"],
             "received_chunks": sessions.received_chunks(
-                settings.upload_dir, event_id, session_id
+                settings.upload_dir, event_id, session_id, db=db
             ),
             "state": session["state"],
         }
@@ -1350,7 +1357,9 @@ def register_api_routes(
             session["total_size"], session["chunk_size"]
         )
         received = set(
-            sessions.received_chunks(settings.upload_dir, event_id, session_id)
+            sessions.received_chunks(
+                settings.upload_dir, event_id, session_id, db=db
+            )
         )
         missing = [i for i in range(total_chunks) if i not in received]
         if missing:
@@ -1379,14 +1388,18 @@ def register_api_routes(
 
         def abort_session() -> None:
             db.set_session_state(session_id, SESSION_ABORTED)
-            sessions.cleanup_partial(settings.upload_dir, event_id, session_id)
+            sessions.cleanup_partial(
+                settings.upload_dir, event_id, session_id, db=db
+            )
 
         def release_session() -> None:
             current = db.get_upload_session(event_id, session_id)
             if current is not None and current["state"] == SESSION_COMPLETING:
                 db.set_session_state(session_id, SESSION_OPEN)
 
-        directory = sessions.partial_dir(settings.upload_dir, event_id, session_id)
+        directory = sessions.partial_dir(
+            settings.upload_dir, event_id, session_id, db=db
+        )
         assembled = directory / f".assembled-{session_id[:8]}.tmp"
         digest = hashlib.sha256()
         size = 0
@@ -1396,7 +1409,11 @@ def register_api_routes(
                 with assembled.open("wb") as out:
                     for index in range(total_chunks):
                         part = sessions.chunk_path(
-                            settings.upload_dir, event_id, session_id, index
+                            settings.upload_dir,
+                            event_id,
+                            session_id,
+                            index,
+                            db=db,
                         )
                         data = part.read_bytes()
                         out.write(data)
@@ -1469,17 +1486,14 @@ def register_api_routes(
 
             upload_kind = "video" if kind == "video" else "photo"
             extension, content_type = file_meta(kind)
-            dest_dir = (
-                settings.upload_dir
-                / "events"
-                / event_id
-                / "uploads"
-                / session["guest_name"]
-            )
-            final_path = dest_dir / stored_filename(extension)
+            dest_dir = layout.event_root(db, settings.upload_dir, event_id)
             try:
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                os.replace(assembled, final_path)
+                final_path = layout.install_upload_file(
+                    dest_dir,
+                    assembled,
+                    session["filename"],
+                    extension,
+                )
             except OSError:
                 release_session()
                 return api_error(
@@ -1501,7 +1515,9 @@ def register_api_routes(
                 status=STATUS_PROCESSING,
             )
             sessions.mark_complete(db, session_id, upload_id)
-            sessions.cleanup_partial(settings.upload_dir, event_id, session_id)
+            sessions.cleanup_partial(
+                settings.upload_dir, event_id, session_id, db=db
+            )
             upload = db.get_upload(upload_id)
             payload = serialize_upload(db, upload)
             worker.enqueue(upload_id, f"{upload_kind}_pipeline")
