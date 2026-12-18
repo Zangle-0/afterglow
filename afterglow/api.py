@@ -374,6 +374,7 @@ def register_api_routes(
 ) -> None:
     limiter = RateLimiter()
     app.state.rate_limiter = limiter
+    storage_cache: dict = {"at": 0.0, "payload": None}
 
     def client_ip(request: Request) -> str:
         peer = request.client.host if request.client else "unknown"

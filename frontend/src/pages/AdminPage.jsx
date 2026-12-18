@@ -280,6 +280,13 @@ function EventListView({
         </form>
       </div>
 
+      <StoragePanel
+        storage={storage}
+        loading={storageLoading}
+        error={storageError}
+        onRefresh={onRefreshStorage}
+      />
+
       <section className="events-section" aria-busy={loading}>
         <div className="section-title-row">
           <h2>{t("admin.allEvents")}</h2>
@@ -797,16 +804,25 @@ function EventDetailView({
   onReplaceUpload,
   onRefreshDetail,
   health,
+  storage,
+  storageLoading,
+  storageError,
+  onRefreshStorage,
 }) {
   const { locale, t } = useI18n();
   const { navigate } = useRouter();
   const showToast = useToast();
   const [toggling, setToggling] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
   const [busyIds, setBusyIds] = useState(() => new Set());
   const busyRef = useRef(new Set());
   busyRef.current = busyIds;
   const pollingRef = useRef(false);
+
+  useEffect(() => {
+    applyTheme(detail?.theme || "afterglow");
+  }, [detail?.theme]);
 
   const authOrToast = useCallback(
     (err) => {
@@ -1355,6 +1371,13 @@ function EventDetailView({
         </section>
 
         <AdminMessagesPanel eventId={eventId} onChanged={onRefreshDetail} />
+
+        <StoragePanel
+          storage={storage}
+          loading={storageLoading}
+          error={storageError}
+          onRefresh={onRefreshStorage}
+        />
       </div>
     </>
   );
@@ -1383,6 +1406,9 @@ export default function AdminPage({ eventId = null }) {
   const [uploadsLoading, setUploadsLoading] = useState(false);
   const [uploadsError, setUploadsError] = useState("");
   const [health, setHealth] = useState(null);
+  const [storage, setStorage] = useState(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [storageError, setStorageError] = useState("");
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -1460,6 +1486,29 @@ export default function AdminPage({ eventId = null }) {
       cancelled = true;
     };
   }, [auth]);
+
+  const loadStorage = useCallback(async () => {
+    setStorageLoading(true);
+    setStorageError("");
+    try {
+      const data = await adminGetStorage();
+      if (!mountedRef.current) return;
+      setStorage(data);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setStorageError(errorMessage(t, err));
+    } finally {
+      if (mountedRef.current) setStorageLoading(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    if (auth === "ready") loadStorage();
+  }, [auth, loadStorage]);
+
+  useEffect(() => {
+    if (!eventId) applyTheme("afterglow");
+  }, [eventId]);
 
   const loadDetail = useCallback(
     async ({ silent = false } = {}) => {
@@ -1734,6 +1783,11 @@ export default function AdminPage({ eventId = null }) {
       </header>
 
       <main className="wrap admin-main">
+        {Number(storage?.filesystem?.used_percent || 0) > 85 ? (
+          <div className="storage-warning-banner" role="alert">
+            {t("admin.storageWarning")}
+          </div>
+        ) : null}
         {!eventId ? <HealthBanner health={health} /> : null}
         {eventId ? (
           <EventDetailView
@@ -1753,6 +1807,10 @@ export default function AdminPage({ eventId = null }) {
             }
             onRefreshDetail={refreshDetail}
             health={health}
+            storage={storage}
+            storageLoading={storageLoading}
+            storageError={storageError}
+            onRefreshStorage={loadStorage}
           />
         ) : (
           <EventListView
@@ -1765,6 +1823,10 @@ export default function AdminPage({ eventId = null }) {
             createError={createError}
             onToggleUpload={handleToggleEvent}
             busyIds={eventBusyIds}
+            storage={storage}
+            storageLoading={storageLoading}
+            storageError={storageError}
+            onRefreshStorage={loadStorage}
           />
         )}
       </main>
