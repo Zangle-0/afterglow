@@ -41,7 +41,7 @@ export async function apiRequest(path, options = {}) {
     res = await fetch(path, init);
   } catch (err) {
     if (err && err.name === "AbortError") throw err;
-    throw new ApiError(0, "network_error", "网络连接失败，请检查网络后重试");
+    throw new ApiError(0, "network_error", "");
   }
   const data = await parseResponse(res);
   if (!res.ok) {

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from afterglow.db import Database
 from afterglow.main import create_app
 from support import api_login, upload_bytes, wait_until
 from test_t6 import (
+    ROOT,
     _env,
     _event,
     _insert_jpeg_segment,
@@ -195,6 +197,36 @@ def test_d1_startup_backfill_converts_existing_photo_idempotently(
         app2.state.worker.stop()
         if getattr(app2.state.worker, "_thread", None):
             app2.state.worker._thread.join(timeout=5)
+
+
+def test_f1_locale_key_sets_placeholders_and_no_backend_message_display():
+    zh_path = ROOT / "frontend" / "src" / "i18n" / "zh-CN.js"
+    en_path = ROOT / "frontend" / "src" / "i18n" / "en.js"
+    line_re = re.compile(r'^\s*"([^"]+)":\s*"(.*)",?\s*$', re.M)
+    zh = dict(line_re.findall(zh_path.read_text(encoding="utf-8")))
+    en = dict(line_re.findall(en_path.read_text(encoding="utf-8")))
+    assert zh and en
+    assert set(zh) == set(en)
+    placeholder = re.compile(r"\{(\w+)\}")
+    for key in zh:
+        assert zh[key].strip(), key
+        assert en[key].strip(), key
+        assert set(placeholder.findall(zh[key])) == set(
+            placeholder.findall(en[key])
+        ), key
+    utils = (ROOT / "frontend" / "src" / "utils.js").read_text(encoding="utf-8")
+    assert "err.message" not in utils
+    assert "FAILURE_CODE_KEYS" in utils and "ERROR_CODE_KEYS" in utils
+    # Both locale dictionaries must cover every literal t("...") key used by
+    # application sources (dynamic error/failure maps are tested above).
+    used = set()
+    for path in (ROOT / "frontend" / "src").rglob("*"):
+        if path.suffix not in (".js", ".jsx") or "i18n" in path.parts:
+            continue
+        used |= set(
+            re.findall(r'\bt\(\s*"([^"]+)"', path.read_text(encoding="utf-8"))
+        )
+    assert used <= set(zh)
 
 
 def test_d1_backfill_marks_plain_photo_and_survives_audit_failure(

@@ -77,7 +77,7 @@ export function putChunkXhr(
   sessionId,
   index,
   blob,
-  { onProgress, onStall, stallMs = STALL_TIMEOUT_MS } = {}
+  { onProgress, onStall, stallMs = STALL_TIMEOUT_MS, t = (key) => key } = {}
 ) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -103,9 +103,7 @@ export function putChunkXhr(
         } catch {
           // ignore abort failure
         }
-        reject(
-          new ApiError(0, "upload_stalled", "连接中断，正在自动重试")
-        );
+        reject(new ApiError(0, "upload_stalled", t("upload.notice.stalled")));
       }, stallMs);
     }
 
@@ -153,14 +151,14 @@ export function putChunkXhr(
       }
     };
     xhr.onerror = () =>
-      fail(new ApiError(0, "network_error", "连接中断，正在自动重试"));
+      fail(new ApiError(0, "network_error", t("upload.notice.stalled")));
     xhr.onabort = () => {
       if (!settled) {
-        fail(new ApiError(0, "network_error", "连接中断，正在自动重试"));
+        fail(new ApiError(0, "network_error", t("upload.notice.stalled")));
       }
     };
     xhr.ontimeout = () =>
-      fail(new ApiError(0, "network_error", "连接中断，正在自动重试"));
+      fail(new ApiError(0, "network_error", t("upload.notice.stalled")));
     armStall();
     xhr.send(blob);
   });
@@ -199,11 +197,13 @@ async function putChunkWithRetry(
   progressOptions = {}
 ) {
   let lastError = null;
+  const t = progressOptions.t || ((key) => key);
   for (let attempt = 1; attempt <= CHUNK_ATTEMPTS; attempt += 1) {
     try {
       if (progressOptions.onChunkProgress) progressOptions.onChunkProgress(0);
       return await putChunkXhr(eventId, sessionId, index, blob, {
         onProgress: progressOptions.onChunkProgress,
+        t,
       });
     } catch (err) {
       lastError = err;
@@ -211,7 +211,11 @@ async function putChunkWithRetry(
       if (attempt >= CHUNK_ATTEMPTS) break;
       if (onNotice) {
         onNotice(
-          `连接中断，已自动重试分片 ${index + 1}（第 ${attempt}/${MAX_RETRIES} 次）…`
+          t("upload.notice.retryChunk", {
+            index: index + 1,
+            attempt,
+            max: MAX_RETRIES,
+          })
         );
       }
       await sleep(retryDelay(attempt));
@@ -234,13 +238,13 @@ async function putChunkWithRetry(
     throw new ApiError(
       0,
       "network_error",
-      "连接中断，已自动重试多次，上传未完成"
+      t("upload.notice.retriesExhausted")
     );
   }
   throw lastError || new Error("network error");
 }
 
-async function completeWithRetry(eventId, sessionId, onNotice) {
+async function completeWithRetry(eventId, sessionId, onNotice, t = (key) => key) {
   let lastError = null;
   for (let attempt = 1; attempt <= CHUNK_ATTEMPTS; attempt += 1) {
     try {
@@ -250,7 +254,7 @@ async function completeWithRetry(eventId, sessionId, onNotice) {
       if (!isRetryable(err)) throw err;
       if (attempt < CHUNK_ATTEMPTS) {
         if (onNotice) {
-          onNotice(`网络波动，自动重试提交（第 ${attempt}/${MAX_RETRIES} 次）…`);
+          onNotice(t("upload.notice.networkRetry", { attempt, max: MAX_RETRIES }));
         }
         await sleep(retryDelay(attempt));
       }
@@ -266,7 +270,8 @@ async function completeWithMissingRetry(
   chunkSize,
   received,
   onProgress,
-  onNotice
+  onNotice,
+  t = (key) => key
 ) {
   const totalChunks = Math.max(Math.ceil(file.size / chunkSize), 1);
   const uploadMissing = async (missing) => {
@@ -282,6 +287,7 @@ async function completeWithMissingRetry(
         onNotice,
         {
           received,
+          t,
           onChunkProgress: (loaded) =>
             onProgress &&
             onProgress(
@@ -302,12 +308,12 @@ async function completeWithMissingRetry(
     }
   };
   try {
-    return await completeWithRetry(eventId, sessionId, onNotice);
+    return await completeWithRetry(eventId, sessionId, onNotice, t);
   } catch (err) {
     if (err && err.code === "chunks_missing" && Array.isArray(err.details?.missing_chunks)) {
-      if (onNotice) onNotice("发现分片缺失，正在自动补齐…");
+      if (onNotice) onNotice(t("upload.notice.missingChunks"));
       await uploadMissing(err.details.missing_chunks);
-      return await completeWithRetry(eventId, sessionId, onNotice);
+      return await completeWithRetry(eventId, sessionId, onNotice, t);
     }
     throw err;
   }
@@ -327,6 +333,7 @@ export async function uploadFileWithResume({
   nickname,
   onProgress,
   onNotice,
+  t = (key) => key,
 }) {
   const key = uploadSessionKey(eventId, file);
   let sessionId = readSessionId(key);
@@ -344,7 +351,7 @@ export async function uploadFileWithResume({
           return upload;
         }
         if (info.state === "open" && Number(info.total_size) === file.size) {
-          if (onNotice) onNotice("已恢复上次上传，继续传输剩余分片…");
+          if (onNotice) onNotice(t("upload.notice.restored"));
         } else {
           if (
             info.state === "expired" ||
@@ -352,7 +359,7 @@ export async function uploadFileWithResume({
             info.state === "closed" ||
             info.state === "missing"
           ) {
-            if (onNotice) onNotice("上次上传会话已失效，已重新开始");
+            if (onNotice) onNotice(t("upload.notice.sessionRestarted"));
           }
           writeSessionId(key, null);
           sessionId = null;
@@ -407,6 +414,7 @@ export async function uploadFileWithResume({
           onNotice,
           {
             received,
+            t,
             onChunkProgress: (loaded) => emitProgress(index, loaded),
             onSynced: () => {
               reportProgress(received.size / Math.max(totalChunks, 1));
@@ -424,7 +432,8 @@ export async function uploadFileWithResume({
         chunkSize,
         received,
         reportProgress,
-        onNotice
+        onNotice,
+        t
       );
       writeSessionId(key, null);
       return upload;
@@ -432,7 +441,7 @@ export async function uploadFileWithResume({
       if (err && err.code === "session_closed") {
         writeSessionId(key, null);
         sessionId = null;
-        if (onNotice) onNotice("上次上传会话已失效，已重新开始");
+        if (onNotice) onNotice(t("upload.notice.sessionRestarted"));
         continue;
       }
       throw err;

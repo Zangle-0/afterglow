@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 
-export default function QrCode({ value, size = 220, label = "二维码", className = "" }) {
+import { useI18n } from "../i18n/index.jsx";
+
+export default function QrCode({ value, size = 220, label, className = "" }) {
+  const { t } = useI18n();
+  const ariaLabel = label || t("qr.defaultLabel");
   const [src, setSrc] = useState("");
 
   useEffect(() => {
@@ -28,7 +32,7 @@ export default function QrCode({ value, size = 220, label = "二维码", classNa
   }, [value, size]);
 
   if (!src) {
-    return <div className={`qr-placeholder ${className}`} aria-label={label} />;
+    return <div className={`qr-placeholder ${className}`} aria-label={ariaLabel} />;
   }
-  return <img className={className} src={src} alt={label} width={size} height={size} />;
+  return <img className={className} src={src} alt={ariaLabel} width={size} height={size} />;
 }

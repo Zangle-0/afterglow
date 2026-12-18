@@ -3,6 +3,7 @@ import { guestUploadStatus } from "../api.js";
 import { uploadFileWithResume } from "../upload.js";
 import { errorMessage, formatBytes, sleep } from "../utils.js";
 import { IconCheck, IconImage, IconRetry, IconUpload, IconVideo } from "../icons.jsx";
+import { useI18n } from "../i18n/index.jsx";
 
 const PHOTO_EXT = /\.(heic|heif)$/i;
 const MAX_CONCURRENT = 2;
@@ -14,26 +15,41 @@ function previewKind(file) {
   return "file";
 }
 
-function processingHint(item, stripMetadata = true) {
-  const suffix = stripMetadata ? " · 剥离 GPS…" : "…";
-  if (!item) return "生成缩略图" + suffix;
-  if (item.kind === "video") return "转 720p 预览…";
-  if (PHOTO_EXT.test(item.name)) return "HEIC 转码" + suffix;
-  return "生成缩略图" + suffix;
+function processingHint(item, stripMetadata = true, t) {
+  if (!item) {
+    return t(
+      stripMetadata
+        ? "upload.processing.thumbnailStripped"
+        : "upload.processing.thumbnail"
+    );
+  }
+  if (item.kind === "video") return t("upload.processing.video");
+  if (PHOTO_EXT.test(item.name)) {
+    return t(
+      stripMetadata
+        ? "upload.processing.heicStripped"
+        : "upload.processing.heic"
+    );
+  }
+  return t(
+    stripMetadata
+      ? "upload.processing.thumbnailStripped"
+      : "upload.processing.thumbnail"
+  );
 }
 
-function statusLabel(item) {
+function statusLabel(item, t) {
   switch (item.status) {
     case "waiting":
-      return "等待上传";
+      return t("upload.status.waiting");
     case "uploading":
-      return `上传中 ${item.progress}%`;
+      return t("upload.status.uploading", { progress: item.progress });
     case "processing":
-      return "处理中";
+      return t("upload.status.processing");
     case "done":
-      return "已上墙 ✓";
+      return t("upload.status.done");
     case "failed":
-      return "上传失败";
+      return t("upload.status.failed");
     default:
       return item.status;
   }
@@ -51,6 +67,7 @@ export default function UploadPanel({
   nickname: controlledNickname,
   onNicknameChange,
 }) {
+  const { t } = useI18n();
   const [localNickname, setLocalNickname] = useState(() => {
     try {
       return window.localStorage.getItem("pa_nickname") || "";
@@ -117,8 +134,8 @@ export default function UploadPanel({
           updateItem(localId, {
             detail:
               data.task_state === "queued"
-                ? "排队处理中…"
-                : processingHint(current, stripMetadata),
+                ? t("upload.pollQueued")
+                : processingHint(current, stripMetadata, t),
           });
         } catch (err) {
           // Guest status is anti-enumerating: failed and deleted both
@@ -132,14 +149,14 @@ export default function UploadPanel({
           }
           if (!warnedNetwork) {
             warnedNetwork = true;
-            updateItem(localId, { detail: "网络波动，继续查询处理进度…" });
+            updateItem(localId, { detail: t("upload.networkFlaky") });
           }
         }
         await sleep(1000);
       }
       return { status: "failed", reason: "timeout" };
     },
-    [eventId, updateItem, stripMetadata]
+    [eventId, updateItem, stripMetadata, t]
   );
 
   const runItem = useCallback(
@@ -148,7 +165,7 @@ export default function UploadPanel({
       updateItem(id, {
         status: "uploading",
         progress: 0,
-        detail: "分片续传已开启",
+        detail: t("upload.chunkResumeOn"),
         error: null,
         uploadId: null,
         uploaderLabel: null,
@@ -158,6 +175,7 @@ export default function UploadPanel({
           eventId,
           file: item.file,
           nickname: item.nickname,
+          t,
           onProgress: (fraction) => {
             const pct = Math.round(fraction * 100);
             updateItem(id, { progress: pct });
@@ -165,7 +183,7 @@ export default function UploadPanel({
           onNotice: (message) =>
             updateItem(
               id,
-              message.includes("已重新开始")
+              message === t("upload.notice.sessionRestarted")
                 ? { detail: message, restarted: true }
                 : { detail: message }
             ),
@@ -175,7 +193,7 @@ export default function UploadPanel({
         updateItem(id, {
           status: "processing",
           progress: 100,
-          detail: processingHint(current, stripMetadata),
+          detail: processingHint(current, stripMetadata, t),
           uploadId: upload.id,
           uploaderLabel: upload.uploader_label || item.nickname.trim() || "guest",
         });
@@ -188,7 +206,7 @@ export default function UploadPanel({
           updateItem(id, {
             status: "done",
             progress: 100,
-            detail: "画廊与大屏都能看到",
+            detail: t("upload.doneDetail"),
           });
           callbacksRef.current.onUploaded?.(upload);
         } else {
@@ -197,16 +215,16 @@ export default function UploadPanel({
             status: "failed",
             detail:
               result.reason === "failed_or_removed"
-                ? "处理失败或已被主持人下架（主持人后台可查看）"
-                : "处理失败，请重试或让主持人后台查看",
+                ? t("upload.failedRemoved")
+                : t("upload.failedRetry"),
             error: "processing_failed",
           });
         }
       } catch (err) {
         if (!mountedRef.current) return;
-        let detail = errorMessage(err);
+        let detail = errorMessage(t, err);
         if (err && err.code === "uploads_closed") {
-          detail = "上传已截止，无法继续上传";
+          detail = t("upload.failedClosed");
           callbacksRef.current.onUploadsClosed?.();
         }
         updateItem(id, {
@@ -216,7 +234,7 @@ export default function UploadPanel({
         });
       }
     },
-    [eventId, pollUpload, updateItem, stripMetadata]
+    [eventId, pollUpload, updateItem, stripMetadata, t]
   );
 
   const drainQueue = useCallback(
@@ -291,14 +309,14 @@ export default function UploadPanel({
       updateItem(id, {
         status: "waiting",
         progress: 0,
-        detail: "等待重试…",
+        detail: t("upload.retryWaiting"),
         error: null,
         uploadId: null,
       });
       pendingRef.current.push(id);
       drainQueue();
     },
-    [drainQueue, updateItem]
+    [drainQueue, updateItem, t]
   );
 
   function handleNicknameInput(event) {
@@ -322,15 +340,13 @@ export default function UploadPanel({
 
   if (!uploadOpen) {
     return (
-      <section className="panel upload-panel upload-closed" id="upload" aria-label="上传">
+      <section className="panel upload-panel upload-closed" id="upload" aria-label={t("upload.sectionAria")}>
         <div className="closed-icon">
           <IconCheck width="28" height="28" />
         </div>
         <div>
-          <h2>上传已截止</h2>
-          <p className="pd">
-            主持人已关闭本场活动的上传，感谢你的分享。下方画廊仍可继续浏览已上墙的照片和视频。
-          </p>
+          <h2>{t("upload.closedTitle")}</h2>
+          <p className="pd">{t("upload.closedBody")}</p>
         </div>
       </section>
     );
@@ -341,13 +357,11 @@ export default function UploadPanel({
   const ordered = [...items].reverse();
 
   return (
-    <section className="panel upload-panel" id="upload" aria-label="上传照片或视频">
+    <section className="panel upload-panel" id="upload" aria-label={t("upload.sectionOpenAria")}>
       <div className="upload-head">
         <div>
-          <h2>上传照片 / 视频</h2>
-          <p className="pd">
-            免注册，填个昵称就能传。同时上传 2 个文件，其余自动排队；处理完成后立刻出现在画廊和大屏。
-          </p>
+          <h2>{t("upload.title")}</h2>
+          <p className="pd">{t("upload.lead")}</p>
         </div>
         {hasDone ? (
           <button
@@ -355,21 +369,21 @@ export default function UploadPanel({
             className="btn btn-ghost btn-small"
             onClick={() => openMine(doneItem)}
           >
-            去画廊看我的照片
+            {t("upload.viewMine")}
           </button>
         ) : null}
       </div>
 
       <div className="upload-grid">
         <div className="field">
-          <label htmlFor="nickname">你的昵称（照片和留言都用它）</label>
+          <label htmlFor="nickname">{t("upload.nicknameLabel")}</label>
           <input
             id="nickname"
             type="text"
             maxLength={40}
             value={nickname}
             onChange={handleNicknameInput}
-            placeholder="例如：小马"
+            placeholder={t("upload.nicknamePlaceholder")}
             autoComplete="off"
           />
         </div>
@@ -399,9 +413,9 @@ export default function UploadPanel({
           }}
         >
           <IconUpload width="38" height="38" />
-          <p>点击选择照片 / 视频，或拖到这里</p>
-          <small>支持 JPG · PNG · HEIC · MP4 / MOV · 可多选</small>
-          <small>大文件自动分片续传，断网回来接着传</small>
+          <p>{t("upload.dropPrimary")}</p>
+          <small>{t("upload.dropTypes")}</small>
+          <small>{t("upload.dropResume")}</small>
           <input
             ref={inputRef}
             type="file"
@@ -418,7 +432,7 @@ export default function UploadPanel({
       </div>
 
       {ordered.length ? (
-        <ul className="queue" aria-label="上传队列">
+        <ul className="queue" aria-label={t("upload.queueAria")}>
           {ordered.map((item) => (
             <li
               key={item.id}
@@ -436,7 +450,7 @@ export default function UploadPanel({
               }
               tabIndex={item.status === "done" ? 0 : undefined}
               role={item.status === "done" ? "button" : undefined}
-              aria-label={item.status === "done" ? `查看 ${item.name} 在画廊中的位置` : undefined}
+              aria-label={item.status === "done" ? t("upload.viewInGalleryAria", { name: item.name }) : undefined}
             >
               <div className="qthumb">
                 <span className="qthumb-fallback" aria-hidden="true">
@@ -466,9 +480,9 @@ export default function UploadPanel({
               <div className="qi">
                 <div className="qn">
                   <span className="qname">{item.name}</span>
-                  <em>{PHOTO_EXT.test(item.name) ? "HEIC" : item.kind === "video" ? "视频" : formatBytes(item.size)}</em>
+                  <em>{PHOTO_EXT.test(item.name) ? "HEIC" : item.kind === "video" ? t("upload.kindVideo") : formatBytes(item.size)}</em>
                   {item.restarted ? (
-                    <span className="restart-badge">已重新开始</span>
+                    <span className="restart-badge">{t("upload.restarted")}</span>
                   ) : null}
                 </div>
                 <div className="bar" aria-hidden="true">
@@ -477,12 +491,12 @@ export default function UploadPanel({
                 <div className={`qs ${item.status === "done" ? "done" : item.status === "processing" ? "proc" : item.status === "failed" ? "err" : ""}`}>
                   {item.status === "processing" ? (
                     <>
-                      处理中
-                      {item.detail ? <span className="qdetail">：{item.detail}</span> : null}
+                      {t("upload.processingLabel")}
+                      {item.detail ? <span className="qdetail">: {item.detail}</span> : null}
                     </>
                   ) : (
                     <>
-                      {statusLabel(item)}
+                      {statusLabel(item, t)}
                       {item.detail ? <span className="qdetail"> · {item.detail}</span> : null}
                     </>
                   )}
@@ -498,7 +512,7 @@ export default function UploadPanel({
                       openMine(item);
                     }}
                   >
-                    看我的照片
+                     {t("upload.viewMineShort")}
                   </button>
                 ) : null}
                 {item.status === "failed" ? (
@@ -511,7 +525,7 @@ export default function UploadPanel({
                     }}
                   >
                     <IconRetry width="14" height="14" />
-                    重试
+                    {t("common.retry")}
                   </button>
                 ) : null}
               </div>
@@ -519,7 +533,7 @@ export default function UploadPanel({
           ))}
         </ul>
       ) : (
-        <p className="upload-empty muted">还没有选择文件。第一批照片上墙后，这里会显示每个文件的上传进度。</p>
+        <p className="upload-empty muted">{t("upload.emptyHint")}</p>
       )}
     </section>
   );

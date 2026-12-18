@@ -14,6 +14,7 @@ import DanmakuLayer from "../components/DanmakuLayer.jsx";
 import HealthBanner from "../components/HealthBanner.jsx";
 import Lightbox from "../components/Lightbox.jsx";
 import UploadPanel from "../components/UploadPanel.jsx";
+import { LanguageSwitcher, useI18n } from "../i18n/index.jsx";
 import { IconImage, IconLink, IconLock, IconPlay, IconRetry, IconScreen, IconShield, IconVideo } from "../icons.jsx";
 import { useRouter, Link } from "../router.jsx";
 import { useToast } from "../components/Toast.jsx";
@@ -38,6 +39,7 @@ function scrollToId(id) {
 }
 
 function GuestGate({ info, passcode, setPasscode, onSubmit, unlocking, error }) {
+  const { t } = useI18n();
   return (
     <div className="gate">
       <div className="gate-card">
@@ -45,22 +47,22 @@ function GuestGate({ info, passcode, setPasscode, onSubmit, unlocking, error }) 
           <IconLock width="26" height="26" />
         </div>
         <h1>{info.name}</h1>
-        <p className="pd">这是一场口令保护的活动，输入口令后即可上传和浏览照片墙。</p>
+        <p className="pd">{t("guest.gateBody")}</p>
         <form onSubmit={onSubmit} className="gate-form">
-          <label htmlFor="passcode">活动口令</label>
+          <label htmlFor="passcode">{t("guest.passcodeLabel")}</label>
           <input
             id="passcode"
             type="password"
             value={passcode}
             onChange={(event) => setPasscode(event.target.value)}
-            placeholder="请输入主持人分享的口令"
+            placeholder={t("guest.passcodePlaceholder")}
             autoComplete="current-password"
             autoFocus
             maxLength={64}
           />
           {error ? <p className="form-error" role="alert">{error}</p> : null}
           <button type="submit" className="btn btn-main" disabled={unlocking}>
-            {unlocking ? "验证中…" : "进入活动"}
+            {unlocking ? t("guest.verifying") : t("guest.enterEvent")}
           </button>
         </form>
       </div>
@@ -69,6 +71,7 @@ function GuestGate({ info, passcode, setPasscode, onSubmit, unlocking, error }) 
 }
 
 export default function GuestPage({ eventId }) {
+  const { locale, t } = useI18n();
   const showToast = useToast();
   const { navigate } = useRouter();
   const [info, setInfo] = useState(null);
@@ -185,14 +188,14 @@ export default function GuestPage({ eventId }) {
       } catch (err) {
         if (!mountedRef.current) return;
         if (err && err.status === 404) {
-          setGalleryError("活动可能已更换口令，请刷新页面重新解锁。");
+          setGalleryError(t("guest.galleryPasscodeChanged"));
         } else {
-          setGalleryError(errorMessage(err));
+          setGalleryError(errorMessage(t, err));
         }
         setGalleryState("error");
       }
     },
-    [eventId]
+    [eventId, t]
   );
 
   const loadMessages = useCallback(async () => {
@@ -214,10 +217,10 @@ export default function GuestPage({ eventId }) {
       setMessagesState("ready");
     } catch (err) {
       if (!mountedRef.current) return;
-      setMessageError(errorMessage(err));
+      setMessageError(errorMessage(t, err));
       setMessagesState("ready");
     }
-  }, [eventId]);
+  }, [eventId, t]);
 
   const loadEvent = useCallback(async () => {
     setLoadState("loading");
@@ -239,11 +242,11 @@ export default function GuestPage({ eventId }) {
       if (err && err.code === "not_found") {
         setLoadState("not_found");
       } else {
-        setLoadError(errorMessage(err));
+        setLoadError(errorMessage(t, err));
         setLoadState("error");
       }
     }
-  }, [eventId, loadGallery, loadMessages]);
+  }, [eventId, loadGallery, loadMessages, t]);
 
   useEffect(() => {
     loadEvent();
@@ -496,11 +499,11 @@ export default function GuestPage({ eventId }) {
     event.preventDefault();
     const raw = messageBody;
     if (!raw.trim()) {
-      setMessageError("留言不能为空");
+      setMessageError(t("guest.messageEmpty"));
       return;
     }
     if (raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().length > 500) {
-      setMessageError("留言不能超过 500 字");
+      setMessageError(t("guest.messageTooLong"));
       return;
     }
     setPostingMessage(true);
@@ -534,16 +537,16 @@ export default function GuestPage({ eventId }) {
           ? { ...previous, message_count: (previous.message_count || 0) + 1 }
           : previous
       );
-      showToast("留言已上墙");
+      showToast(t("guest.messagePosted"));
     } catch (err) {
       if (!mountedRef.current) return;
       if (err && err.code === "event_closed") {
-        setMessageError("活动已结束");
+        setMessageError(t("guest.eventEnded"));
         refreshInfoQuietly();
       } else if (err && err.code === "rate_limited") {
-        setMessageError(errorMessage(err));
+        setMessageError(errorMessage(t, err));
       } else {
-        setMessageError(errorMessage(err));
+        setMessageError(errorMessage(t, err));
       }
     } finally {
       if (mountedRef.current) setPostingMessage(false);
@@ -553,7 +556,7 @@ export default function GuestPage({ eventId }) {
   const handleUnlock = async (event) => {
     event.preventDefault();
     if (!passcode.trim()) {
-      setUnlockError("请输入活动口令");
+      setUnlockError(t("guest.passcodeRequired"));
       return;
     }
     setUnlocking(true);
@@ -568,8 +571,8 @@ export default function GuestPage({ eventId }) {
       loadMessages();
     } catch (err) {
       if (!mountedRef.current) return;
-      if (err && err.status === 404) setUnlockError("活动不存在");
-      else setUnlockError(errorMessage(err));
+      if (err && err.status === 404) setUnlockError(t("guest.eventNotFound"));
+      else setUnlockError(errorMessage(t, err));
     } finally {
       if (mountedRef.current) setUnlocking(false);
     }
@@ -616,11 +619,11 @@ export default function GuestPage({ eventId }) {
       await copyText(activityUrl);
       showToast(
         info && info.requires_passcode
-          ? "活动链接已复制（口令请单独告知朋友）"
-          : "活动链接已复制，发给朋友一起上墙吧"
+          ? t("guest.linkCopiedPasscode")
+          : t("guest.linkCopied")
       );
     } catch {
-      showToast("复制失败，请手动复制地址栏链接");
+      showToast(t("guest.copyFailed"));
     }
   };
 
@@ -859,7 +862,7 @@ export default function GuestPage({ eventId }) {
         </div>
         <div className="state-card">
           <div className="spinner" aria-hidden="true" />
-          <p>正在打开活动…</p>
+          <p>{t("guest.loading")}</p>
         </div>
       </div>
     );
@@ -872,10 +875,10 @@ export default function GuestPage({ eventId }) {
           <Brand />
         </div>
         <div className="state-card">
-          <h1>活动不存在</h1>
-          <p className="pd">这个活动链接可能已失效，请向主持人确认二维码或链接。</p>
+          <h1>{t("guest.eventNotFound")}</h1>
+          <p className="pd">{t("guest.notFoundBody")}</p>
           <button type="button" className="btn btn-ghost" onClick={() => navigate("/")}>
-            返回首页
+            {t("common.backHome")}
           </button>
         </div>
       </div>
@@ -889,11 +892,11 @@ export default function GuestPage({ eventId }) {
           <Brand />
         </div>
         <div className="state-card">
-          <h1>暂时无法打开活动</h1>
+          <h1>{t("guest.loadErrorTitle")}</h1>
           <p className="pd">{loadError}</p>
           <button type="button" className="btn btn-main" onClick={loadEvent}>
             <IconRetry width="16" height="16" />
-            重试
+            {t("common.retry")}
           </button>
         </div>
       </div>
@@ -904,12 +907,13 @@ export default function GuestPage({ eventId }) {
     return (
       <div className="guest-page gate-page">
         <header className="guest-nav">
-          <Brand tag="宾客入口" />
+          <Brand tag={t("app.guestTag")} />
           <div className="guest-nav-actions">
             <span className="lock-hint">
               <IconLock width="14" height="14" />
-              口令保护
+              {t("guest.passcodeProtected")}
             </span>
+            <LanguageSwitcher />
           </div>
         </header>
         <GuestGate
@@ -927,17 +931,18 @@ export default function GuestPage({ eventId }) {
   return (
     <div className="guest-page">
       <header className="guest-nav">
-        <Link to={`/e/${eventId}`} className="brand-link" aria-label="追忆 Afterglow 活动首页">
+        <Link to={`/e/${eventId}`} className="brand-link" aria-label={t("guest.homeAria")}>
           <Brand />
         </Link>
         <div className="guest-nav-actions">
+          <LanguageSwitcher />
           <button type="button" className="btn btn-ghost btn-small" onClick={handleCopyShareLink}>
             <IconLink width="15" height="15" />
-            复制链接
+            {t("common.copyLink")}
           </button>
           <Link to={`/e/${eventId}/screen`} className="btn btn-ghost btn-small">
             <IconScreen width="15" height="15" />
-            大屏轮播
+            {t("app.screenTag")}
           </Link>
         </div>
       </header>
@@ -970,12 +975,12 @@ export default function GuestPage({ eventId }) {
             <span className={`live ${liveWarning ? "warning" : ""}`}>
               <i />
               {info.archived
-                ? "活动已结束 · 仍可浏览"
+                ? t("guest.statusArchived")
                 : !info.upload_open
-                  ? "上传已截止 · 画廊仍可浏览"
+                  ? t("guest.statusClosed")
                   : liveWarning
-                    ? "实时更新暂时中断 · 正在重连…"
-                    : "正在上墙 · 新照片实时出现"}
+                    ? t("guest.statusReconnect")
+                    : t("guest.statusLive")}
             </span>
             <button
               type="button"
@@ -983,44 +988,44 @@ export default function GuestPage({ eventId }) {
               aria-pressed={danmakuOn}
               onClick={() => setDanmakuOn((value) => !value)}
             >
-              {danmakuOn ? "弹幕 开" : "弹幕 关"}
+              {danmakuOn ? t("screen.danmakuOn") : t("screen.danmakuOff")}
             </button>
           </div>
           <h1>{info.name}</h1>
           <p className="sub">
             {info.archived
-              ? "活动已归档，照片与留言仍可继续浏览"
+              ? t("guest.archivedSub")
               : info.upload_open
-                ? "现场的照片和视频都在这里，上传后立刻上墙"
-                : "感谢参与，今晚的照片和视频都在这里"}
+                ? t("guest.openSub")
+                : t("guest.closedSub")}
           </p>
           <div className="hero-cta">
             {writable ? (
               <button type="button" className="btn btn-main" onClick={() => scrollToId("upload")}>
-                上传我的照片
+                {t("guest.uploadCta")}
               </button>
             ) : null}
             <Link to={`/e/${eventId}/screen`} className="btn btn-ghost">
-              看大屏轮播
+              {t("guest.viewScreenCta")}
             </Link>
           </div>
           <div className="hero-stats">
             <div>
               <b>{eventStats.photos}</b>
-              <span>照片</span>
+              <span>{t("guest.statPhotos")}</span>
             </div>
             <div>
               <b>{eventStats.videos}</b>
-              <span>视频</span>
+              <span>{t("guest.statVideos")}</span>
             </div>
             <div>
               <b>{eventStats.uploaders}</b>
-              <span>位朋友已上传</span>
+              <span>{t("guest.statUploaders")}</span>
             </div>
             {info.message_count ? (
               <div>
                 <b>{info.message_count}</b>
-                <span>条留言</span>
+                <span>{t("guest.statMessages")}</span>
               </div>
             ) : null}
           </div>
@@ -1064,38 +1069,38 @@ export default function GuestPage({ eventId }) {
         <section className="gallery-section" id="gallery" aria-busy={galleryState === "loading"}>
           <div className="gallery-head">
             <div>
-              <h2>活动画廊</h2>
+              <h2>{t("guest.galleryTitle")}</h2>
               <p className="lead">
-                每张照片与大屏同步上墙，留言也在这里直接上墙；点击可看大图或播放视频预览。
+                {t("guest.galleryLead")}
                 {info.strip_metadata !== false
-                  ? "我们已在发布前剥离 GPS 与设备元数据。"
-                  : "照片按上传原样发布。"}
+                  ? t("guest.privacyStrippedNote")
+                  : t("guest.privacyRawNote")}
               </p>
             </div>
             <span className="secure-chip">
               <IconShield width="14" height="14" />
-              {info.strip_metadata !== false ? "隐私默认剥离" : "照片按原样发布"}
+              {info.strip_metadata !== false ? t("guest.privacyChipStripped") : t("guest.privacyChipRaw")}
             </span>
           </div>
 
           {!info.archived ? (
             <form className={`message-composer ${writable ? "" : "readonly"}`} onSubmit={handlePostMessage}>
               <div className="composer-head">
-                <h3>留言墙</h3>
-                <span className="muted small-note">直接上墙 · 主持人事后可整理</span>
+                <h3>{t("guest.messageWallTitle")}</h3>
+                <span className="muted small-note">{t("guest.messageWallNote")}</span>
               </div>
               {writable ? (
                 <div className="composer-identity">
-                  <span>以「{nickname.trim() || "guest"}」留言</span>
+                  <span>{t("guest.composingAs", { name: nickname.trim() || "guest" })}</span>
                   <button type="button" className="mini-link" onClick={focusNickname}>
-                    修改
+                    {t("guest.edit")}
                   </button>
                 </div>
               ) : null}
               <div className="composer-row">
                 {!writable ? (
                   <div className="field composer-nick">
-                    <label htmlFor="message-nickname">你的昵称（照片和留言都用它）</label>
+                    <label htmlFor="message-nickname">{t("upload.nicknameLabel")}</label>
                     <input
                       id="message-nickname"
                       type="text"
@@ -1108,7 +1113,7 @@ export default function GuestPage({ eventId }) {
                   </div>
                 ) : null}
                 <div className="field composer-body">
-                  <label htmlFor="message-body">写一句留言</label>
+                  <label htmlFor="message-body">{t("guest.messageLabel")}</label>
                   <textarea
                     id="message-body"
                     rows={2}
@@ -1119,7 +1124,7 @@ export default function GuestPage({ eventId }) {
                       setMessageBody(event.target.value);
                       if (messageError) setMessageError("");
                     }}
-                    placeholder={writable ? "想对大家说的话…（1–500 字）" : "上传已截止，留言暂不可发送"}
+                    placeholder={writable ? t("guest.messagePlaceholder") : t("guest.messagePlaceholderClosed")}
                   />
                 </div>
                 <button
@@ -1127,7 +1132,7 @@ export default function GuestPage({ eventId }) {
                   className="btn btn-main composer-send"
                   disabled={postingMessage || !writable}
                 >
-                  {postingMessage ? "发送中…" : "发送留言"}
+                  {postingMessage ? t("guest.sending") : t("guest.send")}
                 </button>
               </div>
               {messageError ? (
@@ -1136,7 +1141,7 @@ export default function GuestPage({ eventId }) {
             </form>
           ) : (
             <div className="event-ended-notice" role="status">
-              活动已结束 · 留言入口已关闭，照片与留言仍可浏览
+              {t("guest.endedNotice")}
             </div>
           )}
 
@@ -1150,7 +1155,7 @@ export default function GuestPage({ eventId }) {
                   setLightboxIndex(null);
                 }}
               >
-                全部
+                {t("guest.filterAll")}
               </button>
               <button
                 type="button"
@@ -1160,7 +1165,7 @@ export default function GuestPage({ eventId }) {
                   setLightboxIndex(null);
                 }}
               >
-                照片
+                {t("guest.filterPhoto")}
               </button>
               <button
                 type="button"
@@ -1170,7 +1175,7 @@ export default function GuestPage({ eventId }) {
                   setLightboxIndex(null);
                 }}
               >
-                视频
+                {t("guest.filterVideo")}
               </button>
               <button
                 type="button"
@@ -1181,20 +1186,20 @@ export default function GuestPage({ eventId }) {
                   setLightboxIndex(null);
                 }}
               >
-                只看精选
+                {t("guest.filterFeatured")}
               </button>
             </div>
             {uploaders.length ? (
               <>
                 <span className="filters-sep" aria-hidden="true" />
                 <div className="filter-row uploader-row">
-                  <span className="who">按朋友看：</span>
+                  <span className="who">{t("guest.byFriend")}</span>
                   <button
                     type="button"
                     className={`chip ${filterUploader === "all" ? "on" : ""}`}
                     onClick={() => selectUploader("all")}
                   >
-                    所有人
+                    {t("guest.allPeople")}
                   </button>
                   {chipUploaders.map(([name]) => (
                     <button
@@ -1211,13 +1216,13 @@ export default function GuestPage({ eventId }) {
             ) : null}
             {uploaders.length > 5 ? (
               <div className="uploader-search">
-                <label htmlFor="uploader-search">搜索上传者</label>
+                <label htmlFor="uploader-search">{t("guest.searchUploader")}</label>
                 <input
                   id="uploader-search"
                   type="search"
                   value={uploaderSearch}
                   onChange={(event) => setUploaderSearch(event.target.value)}
-                  placeholder="输入昵称筛选…"
+                  placeholder={t("guest.searchPlaceholder")}
                 />
               </div>
             ) : null}
@@ -1226,18 +1231,18 @@ export default function GuestPage({ eventId }) {
           {galleryState === "loading" ? (
             <div className="gallery-loading" role="status">
               <div className="spinner" aria-hidden="true" />
-              <p>正在加载画廊…</p>
+              <p>{t("guest.loadingGallery")}</p>
             </div>
           ) : galleryState === "error" ? (
             <div className="state-box">
-              <p>{galleryError || "画廊加载失败"}</p>
+              <p>{galleryError || t("guest.galleryLoadFailed")}</p>
               <button
                 type="button"
                 className="btn btn-main btn-small"
                 onClick={() => loadGallery(filterUploader)}
               >
                 <IconRetry width="15" height="15" />
-                重新加载
+                {t("common.reload")}
               </button>
             </div>
           ) : timeline.length ? (
@@ -1254,29 +1259,29 @@ export default function GuestPage({ eventId }) {
                     >
                       <div className="card-media pending-media">
                         {entry.previewUrl ? (
-                          <img src={entry.previewUrl} alt="上传处理中" />
+                          <img src={entry.previewUrl} alt={t("guest.pendingProcessingAlt")} />
                         ) : (
                           <div className="card-placeholder">
                             <IconImage width="30" height="30" />
                           </div>
                         )}
                         <span className="pending-status">
-                          {entry.failed ? "处理失败" : "上传处理中…"}
+                          {entry.failed ? t("guest.pendingFailed") : t("guest.pendingUploading")}
                         </span>
                         {entry.failed ? (
                           <button
                             type="button"
                             className="pending-close"
-                            aria-label="关闭失败占位"
+                            aria-label={t("guest.closeFailedPlaceholder")}
                             onClick={() => dismissPendingUpload(pendingUpload.id)}
                           >
-                            关闭
+                            {t("common.close")}
                           </button>
                         ) : null}
                       </div>
                       <div className="meta">
                         <span className="by">{pendingUpload.uploader_label || "guest"}</span>
-                        <span className="tm">{entry.failed ? "可重新上传" : "就绪后自动上墙"}</span>
+                        <span className="tm">{entry.failed ? t("guest.canReupload") : t("guest.autoWall")}</span>
                       </div>
                     </article>
                   );
@@ -1300,7 +1305,7 @@ export default function GuestPage({ eventId }) {
                         </span>
                         <b>{author}</b>
                         <span className="tm">
-                          {formatShortTime(message.created_at, true)}
+                          {formatShortTime(message.created_at, true, locale)}
                         </span>
                       </div>
                     </article>
@@ -1322,7 +1327,11 @@ export default function GuestPage({ eventId }) {
                     className={`card ${isNew ? "newflash" : ""}`}
                     tabIndex={0}
                     role="button"
-                    aria-label={`查看 ${uploader} 的${isVideo ? "视频" : "照片"}`}
+                    aria-label={
+                      isVideo
+                        ? t("guest.viewUploaderVideo", { name: uploader })
+                        : t("guest.viewUploaderPhoto", { name: uploader })
+                    }
                     onClick={() => setLightboxIndex(index)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
@@ -1337,7 +1346,13 @@ export default function GuestPage({ eventId }) {
                           src={imageUrl}
                           srcSet={imageSrcSet || undefined}
                           sizes="(max-width: 640px) 45vw, (max-width: 1000px) 30vw, 280px"
-                          alt={`${uploader} 上传的${isVideo ? "视频封面" : isLive ? "实况照片" : "照片"}`}
+                          alt={
+                            isVideo
+                              ? t("guest.altVideoPoster", { name: uploader })
+                              : isLive
+                                ? t("lightbox.altLive", { uploader })
+                                : t("lightbox.altPhoto", { uploader })
+                          }
                           loading="lazy"
                         />
                       ) : (
@@ -1346,14 +1361,14 @@ export default function GuestPage({ eventId }) {
                         </div>
                       )}
                       {upload.featured ? (
-                        <span className="badge featured-badge">精选</span>
+                        <span className="badge featured-badge">{t("guest.featured")}</span>
                       ) : null}
                       {isLive ? (
-                        <span className="badge live-badge">实况</span>
+                        <span className="badge live-badge">{t("guest.live")}</span>
                       ) : null}
                       {showRecent ? (
                         <span className={`badge new-badge ${upload.featured ? "with-featured" : ""}`}>
-                          刚刚上墙
+                          {t("guest.justPosted")}
                         </span>
                       ) : null}
                       {isVideo ? (
@@ -1374,7 +1389,7 @@ export default function GuestPage({ eventId }) {
                         {initials(uploader)}
                       </span>
                       <span className="by">{uploader}</span>
-                      <span className="tm">{formatShortTime(displayTime(upload), true)}</span>
+                      <span className="tm">{formatShortTime(displayTime(upload), true, locale)}</span>
                     </div>
                   </article>
                 );
@@ -1382,7 +1397,7 @@ export default function GuestPage({ eventId }) {
             </div>
           ) : gallery.length || messages.length ? (
             <div className="empty-gallery">
-              <p>这个筛选下还没有内容。</p>
+              <p>{t("guest.emptyFilter")}</p>
               <button
                 type="button"
                 className="btn btn-ghost btn-small"
@@ -1393,7 +1408,7 @@ export default function GuestPage({ eventId }) {
                   if (filterUploader !== "all") selectUploader("all");
                 }}
               >
-                查看全部
+                {t("guest.viewAll")}
               </button>
             </div>
           ) : (
@@ -1401,16 +1416,14 @@ export default function GuestPage({ eventId }) {
               <div className="empty-icon">
                 <IconImage width="30" height="30" />
               </div>
-              <h3>第一张照片还在路上</h3>
+              <h3>{t("guest.emptyTitle")}</h3>
               <p>
-                {writable
-                  ? "选几张现场的照片或视频，处理完成后会立刻出现在这里。"
-                  : "本次活动还没有可展示的照片，感谢参与。"}
+                {writable ? t("guest.emptyOpenBody") : t("guest.emptyClosedBody")}
               </p>
               {writable ? (
                 <button type="button" className="btn btn-main btn-small" onClick={() => scrollToId("upload")}>
                   <IconLink width="15" height="15" />
-                  去上传第一张
+                  {t("guest.uploadFirst")}
                 </button>
               ) : null}
             </div>
@@ -1419,11 +1432,11 @@ export default function GuestPage({ eventId }) {
       </main>
 
       <footer className="guest-foot">
-        <div className="fzh">追 忆 · A F T E R G L O W</div>
+        <div className="fzh">{t("app.guestFooterBrand")}</div>
         <p>
           {info.strip_metadata !== false
-            ? "自托管 · 照片发布前自动剥离 GPS 与设备元数据 · 原文件仅主持人可下载"
-            : "自托管 · 照片按原样发布 · 原文件仅主持人可下载"}
+            ? t("guest.privacyFooterStripped")
+            : t("guest.privacyFooterRaw")}
         </p>
       </footer>
 
@@ -1433,7 +1446,7 @@ export default function GuestPage({ eventId }) {
           className="new-photo-float"
           onClick={flushPending}
         >
-          有新照片 · {pendingNew.length} 张 · 回到顶部查看
+          {t("guest.newPhotosFloat", { count: pendingNew.length })}
         </button>
       ) : null}
 

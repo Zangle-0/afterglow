@@ -2096,6 +2096,11 @@ code {
   width: 100%;
   max-width: 1180px;
   padding: 22px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .admin-login-card {
@@ -2982,6 +2987,39 @@ code {
     justify-content: flex-end;
     max-width: 420px;
   }
+}
+
+/* ---------- language switch ---------- */
+
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 99px;
+  border: 1px solid var(--line2);
+  background: rgba(23, 16, 9, 0.5);
+  flex: none;
+}
+
+.lang-switch button {
+  min-height: 26px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--mut);
+  white-space: nowrap;
+}
+
+.lang-switch button.on {
+  background: var(--paper);
+  color: #3a2410;
+}
+
+.screen-lang {
+  margin-top: 4px;
 }
 
 /* ---------- danmaku ---------- */

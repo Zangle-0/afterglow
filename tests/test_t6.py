@@ -647,7 +647,7 @@ def test_d2_frontend_xhr_stall_and_retry_static_contract():
     assert "MAX_RETRIES = 5" in src
     assert "1000 * 2 ** (retryIndex - 1)" in src
     assert "syncSessionBeforeRetry" in src
-    assert "连接中断，已自动重试" in src
+    assert "upload.notice.retryChunk" in src
     assert "guestUploadChunk" not in src  # old fetch PUT removed
 
 
@@ -869,8 +869,11 @@ def test_i7_i11_frontend_view_paths_have_no_publish_and_no_screen_video():
     guest = (ROOT / "frontend" / "src" / "pages" / "GuestPage.jsx").read_text(
         encoding="utf-8"
     )
+    zh_cn = (ROOT / "frontend" / "src" / "i18n" / "zh-CN.js").read_text(
+        encoding="utf-8"
+    )
     assert "srcSet={imageSrcSet" in guest
-    assert "实况" in guest
+    assert "guest.live" in guest and "实况" in zh_cn
     screen = (ROOT / "frontend" / "src" / "pages" / "ScreenPage.jsx").read_text(
         encoding="utf-8"
     )
@@ -901,11 +904,11 @@ def test_frontend_polish_static_checks():
     )
     styles = (ROOT / "frontend" / "src" / "styles.css").read_text(encoding="utf-8")
     # I-1 single nickname + closed-upload message nickname input
-    assert "你的昵称（照片和留言都用它）" in upload
-    assert "以「" in guest and "修改" in guest
+    assert "upload.nicknameLabel" in upload
+    assert "guest.composingAs" in guest and "guest.edit" in guest
     assert "message-nickname" in guest
     # I-2 return / I-3 single QR / I-10 progress / I-11 no video
-    assert "返回活动页" in screen
+    assert "common.backToEvent" in screen
     assert screen.count("<QrCode") == 3
     assert "guestShareInfo" in screen and "guestShareInfo" in admin
     assert "screen-progress" in screen
@@ -913,7 +916,7 @@ def test_frontend_polish_static_checks():
     assert "screen-media kb" in screen
     # I-4 close text, I-5 dvh/max-height, I-8 animation, I-9 zoom/fullscreen
     assert "关闭 ✕" not in lightbox and "IconClose" not in lightbox
-    assert "关闭" in lightbox
+    assert "common.close" in lightbox
     assert "max-height: 100%" in styles and "100dvh" in styles
     assert "max-height: 500px" in styles
     assert "lbInRight" in styles and "lbInLeft" in styles
@@ -924,9 +927,9 @@ def test_frontend_polish_static_checks():
     assert "toggleDoubleZoom" in lightbox
     # F-2 UI toggle + read-only status + privacy copy
     assert 'id="event-strip-metadata"' in admin
-    assert "创建后不可更改" in admin
-    assert "strip_metadata" in guest and "照片按原样发布" in guest
+    assert "admin.stripImmutable" in admin
+    assert "strip_metadata" in guest and "guest.privacyRawNote" in guest
     # D-1 placeholder + live badge + lightbox live play
     assert "pending-card" in guest
-    assert "实况" in guest
-    assert "livePlaying" in lightbox and "点按重播实况" in lightbox
+    assert "guest.live" in guest
+    assert "livePlaying" in lightbox and "lightbox.replayLive" in lightbox

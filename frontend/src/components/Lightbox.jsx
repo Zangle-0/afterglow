@@ -9,6 +9,7 @@ import {
   mediaFor,
 } from "../utils.js";
 import { IconDownload, IconExpand, IconNext, IconPrev, IconShield } from "../icons.jsx";
+import { useI18n } from "../i18n/index.jsx";
 
 function distance(touches) {
   const [a, b] = touches;
@@ -27,6 +28,7 @@ export default function Lightbox({
   onClose,
   stripMetadata = true,
 }) {
+  const { locale, t } = useI18n();
   const open = index !== null && index !== undefined && uploads[index];
   const upload = open ? uploads[index] : null;
   const [mediaError, setMediaError] = useState(false);
@@ -242,7 +244,7 @@ export default function Lightbox({
   if (!upload) return null;
 
   const uploader = upload.uploader_label || "guest";
-  const timeLabel = formatDateTime(displayTime(upload));
+  const timeLabel = formatDateTime(displayTime(upload), locale);
   const fullscreenActive = isFullscreen || Boolean(document.fullscreenElement);
   const uiHidden = fullscreenActive && infoHidden;
   const imageSrc = fullLoaded ? fullUrl || placeholderUrl : placeholderUrl || fullUrl;
@@ -383,7 +385,7 @@ export default function Lightbox({
       }`}
       role="dialog"
       aria-modal="true"
-      aria-label="照片详情"
+      aria-label={t("lightbox.ariaLabel")}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -391,7 +393,11 @@ export default function Lightbox({
       <div className="lb-top">
         <span className="lb-count">
           {index + 1} / {uploads.length}
-          {isVideo ? " · 视频预览 720p" : isLive ? " · 实况照片" : ""}
+          {isVideo
+            ? t("lightbox.videoSuffix")
+            : isLive
+              ? t("lightbox.liveSuffix")
+              : ""}
         </span>
         <span className="sp" />
         {upload.original_url ? (
@@ -399,23 +405,23 @@ export default function Lightbox({
             className="lb-action"
             href={upload.original_url}
             download
-            aria-label="下载原图"
+            aria-label={t("common.downloadOriginalAria")}
           >
             <IconDownload width="16" height="16" />
-            下载原图
+            {t("common.downloadOriginalShort")}
           </a>
         ) : null}
         <button
           type="button"
           className="lb-action"
           onClick={toggleFullscreen}
-          aria-label={fullscreenActive ? "退出全屏" : "全屏"}
+          aria-label={fullscreenActive ? t("lightbox.exitFullscreen") : t("lightbox.fullscreen")}
         >
           <IconExpand width="16" height="16" />
-          {fullscreenActive ? "退出全屏" : "全屏"}
+          {fullscreenActive ? t("lightbox.exitFullscreen") : t("lightbox.fullscreen")}
         </button>
-        <button type="button" onClick={onClose} aria-label="关闭大图">
-          关闭
+        <button type="button" onClick={onClose} aria-label={t("lightbox.closeAria")}>
+          {t("common.close")}
         </button>
       </div>
 
@@ -435,7 +441,7 @@ export default function Lightbox({
         }}
       >
         {uploads.length > 1 ? (
-          <button type="button" className="lb-nav lb-prev" onClick={() => step(-1)} aria-label="上一张">
+          <button type="button" className="lb-nav lb-prev" onClick={() => step(-1)} aria-label={t("lightbox.prev")}>
             <IconPrev width="22" height="22" />
           </button>
         ) : null}
@@ -451,8 +457,8 @@ export default function Lightbox({
         >
           {mediaError ? (
             <div className="lb-failed">
-              <p>这条内容暂时无法加载</p>
-              <span>可能已被主持人下架，或网络暂时中断。</span>
+              <p>{t("lightbox.failedTitle")}</p>
+              <span>{t("lightbox.failedSub")}</span>
             </div>
           ) : isVideo ? (
             mediaFor(upload, "preview") ? (
@@ -470,7 +476,7 @@ export default function Lightbox({
               />
             ) : (
               <div className="lb-failed">
-                <p>视频预览暂不可用</p>
+                <p>{t("lightbox.videoUnavailable")}</p>
               </div>
             )
           ) : imageSrc ? (
@@ -486,7 +492,11 @@ export default function Lightbox({
                 key={`img-${upload.id}-${animSeq}`}
                 className="lb-img"
                 src={imageSrc}
-                alt={`${uploader} 上传的${isLive ? "实况照片" : "照片"}`}
+                alt={
+                  isLive
+                    ? t("lightbox.altLive", { uploader })
+                    : t("lightbox.altPhoto", { uploader })
+                }
                 draggable={false}
                 onError={() => setMediaError(true)}
               />
@@ -504,18 +514,18 @@ export default function Lightbox({
                 />
               ) : null}
               {isLive && !livePlaying ? (
-                <span className="lb-live-replay">点按重播实况</span>
+                <span className="lb-live-replay">{t("lightbox.replayLive")}</span>
               ) : null}
             </div>
           ) : (
             <div className="lb-failed">
-              <p>图片暂不可用</p>
+              <p>{t("lightbox.photoUnavailable")}</p>
             </div>
           )}
         </div>
 
         {uploads.length > 1 ? (
-          <button type="button" className="lb-nav lb-next" onClick={() => step(1)} aria-label="下一张">
+          <button type="button" className="lb-nav lb-next" onClick={() => step(1)} aria-label={t("lightbox.next")}>
             <IconNext width="22" height="22" />
           </button>
         ) : null}
@@ -527,13 +537,13 @@ export default function Lightbox({
         </span>
         <div className="lb-cap-text">
           <b>{uploader}</b>
-          <span>{timeLabel} 上传</span>
+          <span>{t("common.uploadedAt", { time: timeLabel })}</span>
         </div>
         <span className="priv">
           <IconShield width="13" height="13" />
           {stripMetadata
-            ? "GPS 已剥离 · 原文件主持人可下"
-            : "照片按原样发布 · 原文件主持人可下"}
+            ? t("lightbox.privacyStripped")
+            : t("lightbox.privacyRaw")}
         </span>
       </div>
     </div>

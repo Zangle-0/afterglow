@@ -5,6 +5,7 @@ import ScreenPage from "./pages/ScreenPage.jsx";
 import Brand from "./components/Brand.jsx";
 import { ToastProvider } from "./components/Toast.jsx";
 import { RouterProvider, useRouter } from "./router.jsx";
+import { LocaleProvider, useI18n } from "./i18n/index.jsx";
 
 function parseRoute(pathname) {
   const path = (pathname || "/").replace(/\/+$/, "") || "/";
@@ -31,6 +32,7 @@ function safeDecode(value) {
 
 function HomeRedirect() {
   const { navigate } = useRouter();
+  const { t } = useI18n();
   useEffect(() => {
     navigate("/admin", { replace: true });
   }, [navigate]);
@@ -41,7 +43,7 @@ function HomeRedirect() {
       </div>
       <div className="state-card">
         <div className="spinner" aria-hidden="true" />
-        <p>正在前往主持人后台…</p>
+        <p>{t("app.redirecting")}</p>
       </div>
     </div>
   );
@@ -49,16 +51,17 @@ function HomeRedirect() {
 
 function NotFoundPage() {
   const { navigate } = useRouter();
+  const { t } = useI18n();
   return (
     <div className="state-page">
       <div className="state-top">
         <Brand />
       </div>
       <div className="state-card">
-        <h1>页面不存在</h1>
-        <p className="pd">请检查链接是否正确，或返回主持人后台。</p>
+        <h1>{t("app.notFoundTitle")}</h1>
+        <p className="pd">{t("app.notFoundBody")}</p>
         <button type="button" className="btn btn-main" onClick={() => navigate("/admin")}>
-          前往主持人后台
+          {t("app.goAdmin")}
         </button>
       </div>
     </div>
@@ -77,10 +80,12 @@ function Routes() {
 
 export default function App() {
   return (
-    <ToastProvider>
-      <RouterProvider>
-        <Routes />
-      </RouterProvider>
-    </ToastProvider>
+    <LocaleProvider>
+      <ToastProvider>
+        <RouterProvider>
+          <Routes />
+        </RouterProvider>
+      </ToastProvider>
+    </LocaleProvider>
   );
 }

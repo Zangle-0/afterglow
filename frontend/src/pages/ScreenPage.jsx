@@ -28,6 +28,7 @@ import {
   IconPrev,
   IconRetry,
 } from "../icons.jsx";
+import { LanguageSwitcher, useI18n } from "../i18n/index.jsx";
 
 const PHOTO_MS = 6000;
 const SWIPE_THRESHOLD = 48;
@@ -46,6 +47,7 @@ function slideKey(descriptor) {
 }
 
 export default function ScreenPage({ eventId }) {
+  const { locale, t } = useI18n();
   const { navigate } = useRouter();
   const [info, setInfo] = useState(null);
   const [loadState, setLoadState] = useState("loading");
@@ -367,11 +369,11 @@ export default function ScreenPage({ eventId }) {
       if (!mountedRef.current) return;
       if (err && err.code === "not_found") setLoadState("not_found");
       else {
-        setLoadError(errorMessage(err));
+        setLoadError(errorMessage(t, err));
         setLoadState("error");
       }
     }
-  }, [eventId, showSlide]);
+  }, [eventId, showSlide, t]);
 
   useEffect(() => {
     loadScreen();
@@ -553,12 +555,13 @@ export default function ScreenPage({ eventId }) {
     return (
       <div className="screen-page screen-state">
         <div className="spinner" aria-hidden="true" />
-        <p>正在点亮大屏…</p>
+        <p>{t("screen.loading")}</p>
       </div>
     );
   }
 
   const share = guestShareInfo(eventId, info?.guest_urls);
+  const shareLabel = t(share.labelKey);
 
   if (loadState === "locked") {
     return (
@@ -570,19 +573,20 @@ export default function ScreenPage({ eventId }) {
           </div>
           <span className="live">
             <i />
-            口令保护 · 大屏等待解锁
+            {t("screen.lockedBadge")}
           </span>
-          <h1>{info?.name || "活动"}</h1>
-          <p className="waiting-big serif">请先扫码解锁</p>
+          <h1>{info?.name || t("common.untitledEvent")}</h1>
+          <p className="waiting-big serif">{t("screen.unlockTitle")}</p>
           <div className="waiting-qrs single">
             <div className="qrcard large">
-              <QrCode value={share.value} size={240} label={`${share.label}解锁二维码`} />
-              <p>扫码解锁 · {share.label}</p>
+              <QrCode value={share.value} size={240} label={t("screen.unlockQrLabel", { label: shareLabel })} />
+              <p>{t("screen.scanUnlock", { label: shareLabel })}</p>
             </div>
           </div>
           <button type="button" className="btn btn-ghost btn-small" onClick={goBack}>
-            返回活动页
+            {t("common.backToEvent")}
           </button>
+          <LanguageSwitcher className="screen-lang" />
         </div>
       </div>
     );
@@ -591,13 +595,14 @@ export default function ScreenPage({ eventId }) {
   if (loadState === "not_found") {
     return (
       <div className="screen-page screen-state">
-        <Brand tag="大屏轮播" />
+        <Brand tag={t("app.screenTag")} />
         <div className="state-card">
-          <h1>活动不存在</h1>
-          <p className="pd">请确认活动二维码或链接是否正确。</p>
+          <h1>{t("screen.notFoundTitle")}</h1>
+          <p className="pd">{t("screen.notFoundBody")}</p>
           <button type="button" className="btn btn-ghost" onClick={() => navigate("/")}>
-            返回首页
+            {t("common.backHome")}
           </button>
+          <LanguageSwitcher className="screen-lang" />
         </div>
       </div>
     );
@@ -606,14 +611,15 @@ export default function ScreenPage({ eventId }) {
   if (loadState === "error") {
     return (
       <div className="screen-page screen-state">
-        <Brand tag="大屏轮播" />
+        <Brand tag={t("app.screenTag")} />
         <div className="state-card">
-          <h1>大屏暂时无法连接</h1>
-          <p className="pd">{loadError || "请检查网络后重试"}</p>
+          <h1>{t("screen.connectErrorTitle")}</h1>
+          <p className="pd">{loadError || t("screen.connectErrorFallback")}</p>
           <button type="button" className="btn btn-main" onClick={loadScreen}>
             <IconRetry width="16" height="16" />
-            重试
+            {t("common.retry")}
           </button>
+          <LanguageSwitcher className="screen-lang" />
         </div>
       </div>
     );
@@ -664,7 +670,7 @@ export default function ScreenPage({ eventId }) {
       className={`screen-page ${uiHidden ? "ui-hidden" : ""} ${
         isFullscreen ? "is-fullscreen" : ""
       }`}
-      aria-label="大屏轮播"
+      aria-label={t("screen.ariaLabel")}
       onClick={() => {
         if (uiHidden) setUiHidden(false);
       }}
@@ -737,12 +743,12 @@ export default function ScreenPage({ eventId }) {
                 {!imageLoaded ? (
                   <div className="screen-loading">
                     <span className="spinner" aria-hidden="true" />
-                    照片加载中…
+                    {t("screen.photoLoading")}
                   </div>
                 ) : null}
               </>
             ) : (
-              <div className="screen-missing">这条内容暂时无法加载</div>
+              <div className="screen-missing">{t("lightbox.failedTitle")}</div>
             )}
           </div>
         ) : null}
@@ -763,33 +769,34 @@ export default function ScreenPage({ eventId }) {
           </div>
           <span className="live">
             <i />
-            等待第一张照片
+            {t("screen.waitingBadge")}
           </span>
           <h1>{info?.name}</h1>
-          <p className="waiting-big serif">扫码上传第一张照片</p>
-          <p className="waiting-sub">扫码上传照片，一起点亮今晚的大屏</p>
+          <p className="waiting-big serif">{t("screen.waitingTitle")}</p>
+          <p className="waiting-sub">{t("screen.waitingSub")}</p>
           <div className="waiting-qrs single">
             <div className="qrcard large">
-              <QrCode value={share.value} size={240} label={`${share.label}扫码上传二维码`} />
-              <p>扫码上传 · {share.label}</p>
+              <QrCode value={share.value} size={240} label={t("screen.uploadQrLabel", { label: shareLabel })} />
+              <p>{t("screen.scanUpload", { label: shareLabel })}</p>
             </div>
           </div>
           <button type="button" className="btn btn-ghost btn-small" onClick={goBack}>
-            返回活动页
+            {t("common.backToEvent")}
           </button>
+          <LanguageSwitcher className="screen-lang" />
         </div>
       ) : (
         <div className={`screen-top ${uiHidden ? "hidden" : ""}`}>
           <div className="screen-title">
             <div className="t">
               {info?.name}
-              <small>AFTERGLOW · 扫码一起上墙</small>
+              <small>{t("screen.subtitle")}</small>
             </div>
           </div>
           <div className="screen-qrs single">
             <div className="qrcard">
-              <QrCode value={share.value} size={190} label={`${share.label}扫码上传二维码`} />
-              <p>{share.label} · 扫码上传</p>
+              <QrCode value={share.value} size={190} label={t("screen.uploadQrLabel", { label: shareLabel })} />
+              <p>{t("screen.qrCaption", { label: shareLabel })}</p>
             </div>
           </div>
         </div>
@@ -797,17 +804,17 @@ export default function ScreenPage({ eventId }) {
 
       {hasSlide && current.isNew && showNewTag ? (
         <div className={`newtag ${showNewTag ? "show" : ""}`}>
-          新照片上墙
+          {t("screen.newPhoto")}
         </div>
       ) : null}
 
       {!playing && hasSlide ? (
-        <div className={`screen-paused-badge ${uiHidden ? "hidden" : ""}`}>已暂停</div>
+        <div className={`screen-paused-badge ${uiHidden ? "hidden" : ""}`}>{t("screen.pausedBadge")}</div>
       ) : null}
 
       {offline ? (
         <div className="screen-offline" role="status">
-          连接中断，正在自动重连…
+          {t("screen.offline")}
         </div>
       ) : null}
 
@@ -820,7 +827,7 @@ export default function ScreenPage({ eventId }) {
               </span>
               <div className="cb">
                 <b>{uploader}</b>
-                <span>{formatShortTime(displayTime(currentUpload), true)} 上传</span>
+                <span>{t("common.uploadedAt", { time: formatShortTime(displayTime(currentUpload), true, locale) })}</span>
               </div>
             </div>
           ) : null}
@@ -832,27 +839,27 @@ export default function ScreenPage({ eventId }) {
             type="button"
             className="ctl"
             onClick={goBack}
-            aria-label="返回活动页"
+            aria-label={t("common.backToEvent")}
           >
             <IconPrev width="16" height="16" />
-            返回
+            {t("screen.back")}
           </button>
           <button
             type="button"
             className="ctl"
             onClick={() => setPlaying((value) => !value)}
-            aria-label={playing ? "暂停轮播" : "继续轮播"}
+            aria-label={playing ? t("screen.pauseSlideshow") : t("screen.resumeSlideshow")}
           >
             {playing ? <IconPause width="16" height="16" /> : <IconPlay width="16" height="16" />}
-            {playing ? "暂停" : "继续"}
+            {playing ? t("screen.pause") : t("screen.resume")}
           </button>
-          <button type="button" className="ctl" onClick={() => step(-1)} aria-label="上一张">
+          <button type="button" className="ctl" onClick={() => step(-1)} aria-label={t("screen.prev")}>
             <IconPrev width="16" height="16" />
-            上一张
+            {t("screen.prev")}
           </button>
-          <button type="button" className="ctl" onClick={advance} aria-label="下一张">
+          <button type="button" className="ctl" onClick={advance} aria-label={t("screen.next")}>
             <IconNext width="16" height="16" />
-            下一张
+            {t("screen.next")}
           </button>
           <button
             type="button"
@@ -860,27 +867,28 @@ export default function ScreenPage({ eventId }) {
             aria-pressed={danmakuOn}
             onClick={() => setDanmakuOn((value) => !value)}
           >
-            {danmakuOn ? "弹幕 开" : "弹幕 关"}
+            {danmakuOn ? t("screen.danmakuOn") : t("screen.danmakuOff")}
           </button>
           <button
             type="button"
             className="ctl"
             onClick={() => setUiHidden(true)}
-            aria-label="隐藏界面"
+            aria-label={t("screen.hideUi")}
           >
             <IconEyeOff width="16" height="16" />
-            隐藏界面
+            {t("screen.hideUi")}
           </button>
           <button
             type="button"
             className="ctl"
             onClick={toggleFullscreen}
-            aria-label={isFullscreen ? "退出全屏" : "全屏"}
+            aria-label={isFullscreen ? t("lightbox.exitFullscreen") : t("lightbox.fullscreen")}
           >
             <IconExpand width="16" height="16" />
-            {isFullscreen ? "退出全屏" : "全屏"}
+            {isFullscreen ? t("lightbox.exitFullscreen") : t("lightbox.fullscreen")}
           </button>
-          <span className="screen-hint">空格 暂停 · 方向键 切换 · H 隐藏 · F 全屏</span>
+          <LanguageSwitcher />
+          <span className="screen-hint">{t("screen.hint")}</span>
           </div>
         </div>
       ) : null}
