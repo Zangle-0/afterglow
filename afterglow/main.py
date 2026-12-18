@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from . import api, pipeline, security, sessions, video
-from .config import Settings, get_settings
+from .config import ConfigurationError, Settings, get_settings
 from .db import STATUS_ACTIVE, STATUS_DELETED, Database
 from .tasks import TaskWorker
 
@@ -355,7 +355,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+def _create_default_app() -> FastAPI:
+    try:
+        return create_app()
+    except ConfigurationError as exc:
+        raise SystemExit(f"Configuration error: {exc}") from None
+
+
+app = _create_default_app()
 
 
 def run() -> None:

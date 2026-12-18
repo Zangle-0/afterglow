@@ -286,7 +286,7 @@ restore steps above. Always keep the backup made before upgrading.
 | `COOKIE_SECURE` | no | `auto` (default: Secure when `PUBLIC_BASE_URL` is HTTPS), `true`, or `false` for admin and event cookies. |
 | `MAX_OPEN_SESSIONS_PER_EVENT` | no | Maximum simultaneous unfinished upload sessions per event (default `32`). |
 | `MAX_INFLIGHT_MB_PER_EVENT` | no | Maximum declared in-flight upload size per event in MB (default `2048`). |
-| `PORT` | no | Host listen port in Compose (default `8000`). |
+| `PORT` | no | Host listen port in Compose (default `8000`). Invalid numeric values, out-of-range values, or `MAX_VIDEO_MB < MAX_UPLOAD_MB` fail startup with the variable name and value. |
 | `MAX_UPLOAD_MB` | no | Per-photo upload limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video upload limit in MB (default `500`); duration is uncapped. |
 | `CONFIG_DIR` | no | Config root (default `./config`, `/app/config` in Docker): SQLite DB + optional `afterglow.env`. |
@@ -309,7 +309,7 @@ restore steps above. Always keep the backup made before upgrading.
 | `COOKIE_SECURE` | no | `auto` (default: Secure when `PUBLIC_BASE_URL` is HTTPS), `true`, or `false` for admin and event cookies. |
 | `MAX_OPEN_SESSIONS_PER_EVENT` | no | Maximum simultaneous unfinished upload sessions per event (default `32`). |
 | `MAX_INFLIGHT_MB_PER_EVENT` | no | Maximum declared in-flight upload size per event in MB (default `2048`). |
-| `PORT` | no | Host listen port in Compose (default `8000`). |
+| `PORT` | no | Host listen port in Compose (default `8000`). Invalid numeric values, out-of-range values, or `MAX_VIDEO_MB < MAX_UPLOAD_MB` fail startup with the variable name and value. |
 | `MAX_UPLOAD_MB` | no | Per-photo upload limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video upload limit in MB (default `500`); duration is uncapped. |
 | `CONFIG_DIR` | no | Config root (default `./config`, `/app/config` in Docker): SQLite DB + optional `afterglow.env`. |

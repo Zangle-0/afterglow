@@ -143,7 +143,7 @@ backup/restore and upgrades: see [DEPLOYMENT.md](DEPLOYMENT.md).
 | `COOKIE_SECURE` | no | `auto` (default: Secure when `PUBLIC_BASE_URL` is HTTPS), `true`, or `false` for admin and event cookies. |
 | `MAX_OPEN_SESSIONS_PER_EVENT` | no | Maximum simultaneous unfinished upload sessions per event (default `32`); overflow returns 429 `too_many_uploads`. |
 | `MAX_INFLIGHT_MB_PER_EVENT` | no | Maximum declared size sum of unfinished sessions per event in MB (default `2048`). |
-| `PORT` | no | Host listen port in Compose (default `8000`). |
+| `PORT` | no | Host listen port in Compose (default `8000`). Invalid numeric values fail startup with the variable name and value. |
 | `MAX_UPLOAD_MB` | no | Per-photo limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video limit in MB (default `500`). |
 | `CONFIG_DIR` / `UPLOAD_DIR` | no | Config root (DB + `afterglow.env`) / uploads root. Defaults `./config`, `./data`. |

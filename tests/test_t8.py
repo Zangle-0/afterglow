@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import io
 import ipaddress
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -435,3 +438,102 @@ def test_h4_completing_busy_and_startup_recovery(monkeypatch, tmp_path):
         app.state.worker.stop()
         if getattr(app.state.worker, "_thread", None):
             app.state.worker._thread.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("PORT", "abc"),
+        ("PORT", "0"),
+        ("PORT", "65536"),
+        ("MAX_UPLOAD_MB", "abc"),
+        ("MAX_UPLOAD_MB", "0"),
+        ("MAX_UPLOAD_MB", "-1"),
+        ("MAX_VIDEO_MB", "abc"),
+        ("MAX_VIDEO_MB", "0"),
+        ("ADMIN_SESSION_DAYS", "abc"),
+        ("ADMIN_SESSION_DAYS", "0"),
+        ("MAX_OPEN_SESSIONS_PER_EVENT", "abc"),
+        ("MAX_OPEN_SESSIONS_PER_EVENT", "0"),
+        ("MAX_INFLIGHT_MB_PER_EVENT", "abc"),
+        ("MAX_INFLIGHT_MB_PER_EVENT", "0"),
+    ],
+)
+def test_h5_invalid_numeric_config_fails_with_variable_and_value(
+    monkeypatch, tmp_path, variable, value
+):
+    with pytest.raises(ConfigurationError) as exc:
+        _settings(monkeypatch, tmp_path, **{variable: value})
+    message = str(exc.value)
+    assert variable in message
+    assert value in message
+
+
+def test_h5_video_limit_below_upload_limit_fails(monkeypatch, tmp_path):
+    with pytest.raises(ConfigurationError) as exc:
+        _settings(
+            monkeypatch,
+            tmp_path,
+            MAX_UPLOAD_MB="100",
+            MAX_VIDEO_MB="50",
+        )
+    message = str(exc.value)
+    assert "MAX_VIDEO_MB" in message and "MAX_UPLOAD_MB" in message
+
+
+def test_h5_valid_custom_values_and_defaults(monkeypatch, tmp_path):
+    defaults = _settings(monkeypatch, tmp_path / "defaults")
+    assert defaults.port == 8000
+    assert defaults.max_upload_bytes == 25 * 1024 * 1024
+    assert defaults.max_video_bytes == 500 * 1024 * 1024
+    assert defaults.admin_session_days == 30
+    assert defaults.max_open_sessions_per_event == 32
+    assert defaults.max_inflight_bytes == 2048 * 1024 * 1024
+    assert defaults.trusted_proxy_cidrs == ()
+    assert defaults.cookie_secure == "auto"
+
+    custom = _settings(
+        monkeypatch,
+        tmp_path / "custom",
+        PORT="8080",
+        MAX_UPLOAD_MB="3.5",
+        MAX_VIDEO_MB="42",
+        ADMIN_SESSION_DAYS="7",
+        MAX_OPEN_SESSIONS_PER_EVENT="10",
+        MAX_INFLIGHT_MB_PER_EVENT="128.5",
+        COOKIE_SECURE="true",
+        TRUSTED_PROXY_CIDRS="127.0.0.1/32, 10.0.0.0/8",
+    )
+    assert custom.port == 8080
+    assert custom.max_upload_bytes == int(3.5 * 1024 * 1024)
+    assert custom.max_video_bytes == 42 * 1024 * 1024
+    assert custom.admin_session_days == 7
+    assert custom.max_open_sessions_per_event == 10
+    assert custom.max_inflight_bytes == int(128.5 * 1024 * 1024)
+    assert custom.cookie_secure == "true"
+    assert len(custom.trusted_proxy_cidrs) == 2
+
+
+def test_h5_startup_failure_is_clean_without_traceback(tmp_path):
+    env = dict(os.environ)
+    env.update(
+        {
+            "ADMIN_PASSWORD": "test-admin-password",
+            "CONFIG_DIR": str(tmp_path / "config"),
+            "UPLOAD_DIR": str(tmp_path / "data"),
+            "PORT": "not-a-port",
+        }
+    )
+    env.pop("DATA_DIR", None)
+    result = subprocess.run(
+        [sys.executable, "-c", "import afterglow.main"],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=Path(__file__).resolve().parent.parent,
+    )
+    assert result.returncode != 0
+    output = result.stderr + result.stdout
+    assert "PORT" in output
+    assert "not-a-port" in output
+    assert "Traceback" not in output

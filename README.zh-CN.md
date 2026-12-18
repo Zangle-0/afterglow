@@ -112,7 +112,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 | `COOKIE_SECURE` | 否 | `auto`（默认：`PUBLIC_BASE_URL` 为 https 时加 Secure）、`true` 或 `false`，管理员与活动 Cookie 同规则。 |
 | `MAX_OPEN_SESSIONS_PER_EVENT` | 否 | 每活动未完成上传会话数上限（默认 `32`），超限回 429 `too_many_uploads`。 |
 | `MAX_INFLIGHT_MB_PER_EVENT` | 否 | 每活动未完成会话声明总量上限 MB（默认 `2048`）。 |
-| `PORT` | 否 | Compose 宿主监听端口（默认 `8000`）。 |
+| `PORT` | 否 | Compose 宿主监听端口（默认 `8000`）；数值非法或越界时启动即报错并点名变量与值。 |
 | `MAX_UPLOAD_MB` | 否 | 单张照片上限 MB（默认 `25`）。 |
 | `MAX_VIDEO_MB` | 否 | 单个视频上限 MB（默认 `500`）。 |
 | `CONFIG_DIR` / `UPLOAD_DIR` | 否 | 配置目录（数据库 + `afterglow.env`）/ 上传目录，默认 `./config`、`./data`。 |
