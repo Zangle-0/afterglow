@@ -45,7 +45,9 @@ CREATE TABLE IF NOT EXISTS events (
     upload_open   INTEGER NOT NULL DEFAULT 1,
     archived      INTEGER NOT NULL DEFAULT 0,
     strip_metadata INTEGER NOT NULL DEFAULT 1,
-    dir_name      TEXT
+    dir_name      TEXT,
+    theme         TEXT NOT NULL DEFAULT 'afterglow',
+    bgm_enabled   INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS uploads (
@@ -279,6 +281,7 @@ class Database:
             **_T2B_UPLOAD_COLUMNS,
             **_T4_UPLOAD_COLUMNS,
             **_T6_UPLOAD_COLUMNS,
+            **_T10_UPLOAD_COLUMNS,
         }.items():
             if column not in existing:
                 conn.execute(
@@ -292,6 +295,7 @@ class Database:
             **_T4_EVENT_COLUMNS,
             **_T6_EVENT_COLUMNS,
             **_T8_EVENT_COLUMNS,
+            **_T10_EVENT_COLUMNS,
         }.items():
             if column not in event_columns:
                 conn.execute(
@@ -362,18 +366,23 @@ class Database:
         passcode_hash: str | None,
         *,
         strip_metadata: bool = True,
+        theme: str = "afterglow",
+        bgm_enabled: bool = True,
     ) -> dict:
         created_at = utc_now_iso()
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO events (id, name, created_at, passcode_hash,"
-                " upload_open, strip_metadata) VALUES (?, ?, ?, ?, 1, ?)",
+                " upload_open, strip_metadata, theme, bgm_enabled)"
+                " VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
                 (
                     event_id,
                     name,
                     created_at,
                     passcode_hash,
                     1 if strip_metadata else 0,
+                    theme,
+                    1 if bgm_enabled else 0,
                 ),
             )
         event = self.get_event(event_id)
@@ -496,6 +505,86 @@ class Database:
                 "UPDATE events SET upload_open = ? WHERE id = ?",
                 (1 if open_ else 0, event_id),
             )
+
+    def update_event_theme(
+        self,
+        event_id: str,
+        *,
+        theme: str | None = None,
+        bgm_enabled: bool | None = None,
+    ) -> dict | None:
+        updates = []
+        params: list = []
+        if theme is not None:
+            updates.append("theme = ?")
+            params.append(theme)
+        if bgm_enabled is not None:
+            updates.append("bgm_enabled = ?")
+            params.append(1 if bgm_enabled else 0)
+        if updates:
+            params.append(event_id)
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE events SET " + ", ".join(updates) + " WHERE id = ?",
+                    params,
+                )
+        return self.get_event(event_id)
+
+    # -- global theme music (T10 T-2) --------------------------------
+
+    def list_theme_music(self) -> dict[str, dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM theme_music ORDER BY theme"
+            ).fetchall()
+        return {str(row["theme"]): dict(row) for row in rows}
+
+    def get_theme_music(self, theme: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM theme_music WHERE theme = ?", (theme,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_theme_music(
+        self,
+        *,
+        theme: str,
+        stored_name: str,
+        original_name: str,
+        size_bytes: int,
+        duration_sec: float,
+    ) -> dict:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO theme_music (theme, stored_name, original_name,"
+                " size_bytes, duration_sec, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(theme) DO UPDATE SET"
+                " stored_name = excluded.stored_name,"
+                " original_name = excluded.original_name,"
+                " size_bytes = excluded.size_bytes,"
+                " duration_sec = excluded.duration_sec,"
+                " updated_at = excluded.updated_at",
+                (
+                    theme,
+                    stored_name,
+                    original_name,
+                    size_bytes,
+                    float(duration_sec),
+                    now,
+                ),
+            )
+        return self.get_theme_music(theme)
+
+    def delete_theme_music(self, theme: str) -> dict | None:
+        old = self.get_theme_music(theme)
+        if old is None:
+            return None
+        with self._connect() as conn:
+            conn.execute("DELETE FROM theme_music WHERE theme = ?", (theme,))
+        return old
 
     def set_event_archived(self, event_id: str, archived: bool) -> None:
         with self._connect() as conn:
@@ -661,13 +750,14 @@ class Database:
         self,
         event_id: str,
         *,
-        cursor: int | None = None,
+        cursor: int | tuple[int, int] | None = None,
         since: tuple[str, int] | None = None,
         limit: int = 100,
         only_published: bool = False,
         uploader: str | None = None,
         featured_first: bool = False,
-    ) -> tuple[list[dict], int | None, str]:
+        sort: str | None = None,
+    ) -> tuple[list[dict], int | str | None, str]:
         """Paginated uploads per contract v1.4 5.4.
 
         Default order is id descending with ``cursor`` returning rows with

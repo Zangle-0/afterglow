@@ -9,6 +9,7 @@ import {
 import Brand from "../components/Brand.jsx";
 import DanmakuLayer from "../components/DanmakuLayer.jsx";
 import QrCode from "../components/QrCode.jsx";
+import ThemeMusicPlayer from "../components/ThemeMusicPlayer.jsx";
 import { Link, useRouter } from "../router.jsx";
 import {
   avatarColor,
@@ -30,6 +31,7 @@ import {
   IconRetry,
 } from "../icons.jsx";
 import { LanguageSwitcher, useI18n } from "../i18n/index.jsx";
+import { applyTheme } from "../themes.js";
 
 const PHOTO_MS = 6000;
 const SWIPE_THRESHOLD = 48;
@@ -91,6 +93,10 @@ export default function ScreenPage({ eventId }) {
   const slideLoadedRef = useRef(false);
   const advanceRef = useRef(null);
   const swipeRef = useRef(null);
+
+  useEffect(() => {
+    applyTheme(info?.theme || "afterglow");
+  }, [info?.theme]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -874,6 +880,9 @@ export default function ScreenPage({ eventId }) {
           >
             {danmakuOn ? t("screen.danmakuOn") : t("screen.danmakuOff")}
           </button>
+          {info?.bgm_enabled !== false ? (
+            <ThemeMusicPlayer eventId={eventId} className="ctl" />
+          ) : null}
           <button
             type="button"
             className="ctl"

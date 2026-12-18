@@ -14,11 +14,13 @@ import Brand from "../components/Brand.jsx";
 import DanmakuLayer from "../components/DanmakuLayer.jsx";
 import HealthBanner from "../components/HealthBanner.jsx";
 import Lightbox from "../components/Lightbox.jsx";
+import ThemeMusicPlayer from "../components/ThemeMusicPlayer.jsx";
 import UploadPanel from "../components/UploadPanel.jsx";
 import { LanguageSwitcher, useI18n } from "../i18n/index.jsx";
-import { IconImage, IconLink, IconLock, IconPlay, IconRetry, IconScreen, IconShield, IconVideo } from "../icons.jsx";
+import { IconHeart, IconImage, IconLink, IconLock, IconPlay, IconRetry, IconScreen, IconShield, IconVideo } from "../icons.jsx";
 import { useRouter, Link } from "../router.jsx";
 import { useToast } from "../components/Toast.jsx";
+import { applyTheme } from "../themes.js";
 import {
   aspectRatio,
   avatarColor,
@@ -1054,6 +1056,12 @@ export default function GuestPage({ eventId }) {
             >
               {danmakuOn ? t("screen.danmakuOn") : t("screen.danmakuOff")}
             </button>
+            {info.bgm_enabled !== false ? (
+              <ThemeMusicPlayer
+                eventId={eventId}
+                persistKey={`pa_bgm_${eventId}`}
+              />
+            ) : null}
           </div>
           <h1>{info.name}</h1>
           <p className="sub">

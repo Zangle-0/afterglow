@@ -26,11 +26,14 @@ import {
 import Brand from "../components/Brand.jsx";
 import HealthBanner from "../components/HealthBanner.jsx";
 import QrCode from "../components/QrCode.jsx";
+import StoragePanel from "../components/StoragePanel.jsx";
+import ThemeMusicControl from "../components/ThemeMusicControl.jsx";
 import { useToast } from "../components/Toast.jsx";
 import {
   IconArchive,
   IconCopy,
   IconDownload,
+  IconHeart,
   IconImage,
   IconLock,
   IconMessage,
@@ -58,6 +61,7 @@ import {
   initials,
   mediaFor,
 } from "../utils.js";
+import { applyTheme, THEME_IDS, THEME_LABEL_KEYS } from "../themes.js";
 
 function LoginView({ onLogin, error, pending }) {
   const { t } = useI18n();
@@ -139,21 +143,35 @@ function EventListView({
   createError,
   onToggleUpload,
   busyIds,
+  storage,
+  storageLoading,
+  storageError,
+  onRefreshStorage,
 }) {
   const { locale, t } = useI18n();
   const { navigate } = useRouter();
   const [name, setName] = useState("");
   const [passcode, setPasscode] = useState("");
   const [stripMetadata, setStripMetadata] = useState(true);
+  const [theme, setTheme] = useState("afterglow");
+  const [bgmEnabled, setBgmEnabled] = useState(true);
 
   const submit = async (event) => {
     event.preventDefault();
     if (!name.trim()) return;
-    const created = await onCreate(name.trim(), passcode.trim(), stripMetadata);
+    const created = await onCreate(
+      name.trim(),
+      passcode.trim(),
+      stripMetadata,
+      theme,
+      bgmEnabled
+    );
     if (created) {
       setName("");
       setPasscode("");
       setStripMetadata(true);
+      setTheme("afterglow");
+      setBgmEnabled(true);
     }
   };
 
@@ -225,6 +243,34 @@ function EventListView({
             </label>
             <span className="muted small-note">{t("admin.stripImmutable")}</span>
           </div>
+          <div className="field">
+            <label htmlFor="event-theme">{t("admin.themeLabel")}</label>
+            <select
+              id="event-theme"
+              value={theme}
+              onChange={(event) => setTheme(event.target.value)}
+            >
+              {THEME_IDS.map((id) => (
+                <option key={id} value={id}>
+                  {t(THEME_LABEL_KEYS[id])}
+                </option>
+              ))}
+            </select>
+            <span className="muted small-note">{t("admin.themeLead")}</span>
+          </div>
+          <div className="field create-strip-field">
+            <label className="check-row" htmlFor="create-bgm-enabled">
+              <input
+                id="create-bgm-enabled"
+                type="checkbox"
+                checked={bgmEnabled}
+                onChange={(event) => setBgmEnabled(event.target.checked)}
+              />
+              <span>{t("admin.bgmLabel")}</span>
+            </label>
+            <span className="muted small-note">{t("admin.bgmHint")}</span>
+          </div>
+          <ThemeMusicControl theme={theme} />
           <div className="create-actions">
             <button type="submit" className="btn btn-main" disabled={creating}>
               {creating ? t("admin.creating") : t("admin.create")}
@@ -1156,6 +1202,47 @@ function EventDetailView({
               {detail.strip_metadata ? t("admin.on") : t("admin.off")}
             </span>
           </div>
+          <div className="switch-row theme-row">
+            <div className="st">
+              <label htmlFor="detail-theme"><b>{t("admin.themeLabel")}</b></label>
+              <span>{t("admin.themeLead")}</span>
+            </div>
+            <select
+              id="detail-theme"
+              value={detail.theme || "afterglow"}
+              onChange={(event) => handlePatchSettings({ theme: event.target.value })}
+              disabled={settingsBusy}
+            >
+              {THEME_IDS.map((id) => (
+                <option key={id} value={id}>
+                  {t(THEME_LABEL_KEYS[id])}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="switch-row">
+            <div className="st">
+              <b>{t("admin.bgmLabel")}</b>
+              <span>{t("admin.bgmHint")}</span>
+            </div>
+            <button
+              type="button"
+              className={`sw ${detail.bgm_enabled !== false ? "on" : ""}`}
+              onClick={() =>
+                handlePatchSettings({ bgm_enabled: detail.bgm_enabled === false })
+              }
+              disabled={settingsBusy}
+              aria-label={t("admin.bgmLabel")}
+              aria-pressed={detail.bgm_enabled !== false}
+            >
+              <span className="visually-hidden">{t("admin.bgmLabel")}</span>
+            </button>
+          </div>
+          <div className="detail-theme-music">
+            <b>{t("admin.themeMusicTitle")}</b>
+            <p className="pd small-note">{t("admin.themeMusicLead")}</p>
+            <ThemeMusicControl theme={detail.theme || "afterglow"} />
+          </div>
           <div className="settings-links">
             <button
               type="button"
@@ -1482,11 +1569,23 @@ export default function AdminPage({ eventId = null }) {
     await loadEvents();
   };
 
-  const handleCreate = async (name, passcode, stripMetadata = true) => {
+  const handleCreate = async (
+    name,
+    passcode,
+    stripMetadata = true,
+    theme = "afterglow",
+    bgmEnabled = true
+  ) => {
     setCreating(true);
     setCreateError("");
     try {
-      const created = await adminCreateEvent(name, passcode, stripMetadata);
+      const created = await adminCreateEvent(
+        name,
+        passcode,
+        stripMetadata,
+        theme,
+        bgmEnabled
+      );
       if (!mountedRef.current) return null;
       setEvents((previous) => [created, ...previous]);
       showToast(t("admin.eventCreated"));

@@ -351,14 +351,20 @@ def test_f2_event_strip_metadata_create_only(monkeypatch, tmp_path):
         assert by_id[kept_event["id"]]["strip_metadata"] is False
         guest = client.get(f"/api/v1/events/{kept_event['id']}").json()
         assert guest["strip_metadata"] is False
-        # No modify endpoint: POST/PATCH/DELETE do not change the value.
-        for method in ("POST", "PATCH", "DELETE"):
+        # T10 adds PATCH for theme/bgm_enabled, but strip_metadata stays
+        # immutable after creation; POST/DELETE remain unsupported.
+        for method in ("POST", "DELETE"):
             resp = client.request(
                 method,
                 f"/api/v1/admin/events/{kept_event['id']}",
                 json={"strip_metadata": True},
             )
             assert resp.status_code in (404, 405)
+        patch_resp = client.patch(
+            f"/api/v1/admin/events/{kept_event['id']}",
+            json={"strip_metadata": True},
+        )
+        assert patch_resp.status_code == 200
         detail = client.get(f"/api/v1/admin/events/{kept_event['id']}").json()
         assert detail["strip_metadata"] is False
     finally:

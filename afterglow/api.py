@@ -11,6 +11,7 @@ import ipaddress
 import logging
 import os
 import queue
+import secrets
 import threading
 import time
 import unicodedata
@@ -18,9 +19,9 @@ import zipfile
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from . import layout, pipeline, security, sessions
+from . import layout, pipeline, security, sessions, storage, theme_audio, themes
 from . import video as video_module
 from .config import Settings
 from .db import (
@@ -279,6 +280,8 @@ def serialize_event(
         "upload_count": int(event.get("upload_count") or 0),
         "archived": bool(event.get("archived")),
         "message_count": int(event.get("message_count") or 0),
+        "theme": event.get("theme") or themes.DEFAULT_THEME,
+        "bgm_enabled": bool(event.get("bgm_enabled", 1)),
     }
     if include_stats:
         payload["photo_count"] = int(event.get("photo_count") or 0)
@@ -682,6 +685,12 @@ def register_api_routes(
         strip_metadata = body.get("strip_metadata", True)
         if not isinstance(strip_metadata, bool):
             return api_error(400, "invalid_request", "Invalid request body.")
+        theme = body.get("theme", themes.DEFAULT_THEME)
+        if not isinstance(theme, str) or not themes.is_theme(theme):
+            return api_error(422, "invalid_theme", "Invalid theme.")
+        bgm_enabled = body.get("bgm_enabled", True)
+        if not isinstance(bgm_enabled, bool):
+            return api_error(400, "invalid_request", "Invalid request body.")
         passcode_hash = (
             security.hash_passcode(passcode) if passcode else None
         )
@@ -690,6 +699,8 @@ def register_api_routes(
             name.strip(),
             passcode_hash,
             strip_metadata=strip_metadata,
+            theme=theme,
+            bgm_enabled=bgm_enabled,
         )
         return JSONResponse(
             serialize_event(
@@ -716,6 +727,177 @@ def register_api_routes(
             include_failed_count=True,
             include_detail_stats=True,
         )
+
+    @app.patch("/api/v1/admin/events/{event_id}")
+    async def admin_patch_event(request: Request, event_id: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        if db.get_event(event_id) is None:
+            return api_error(404, "not_found", "Not found.")
+        try:
+            raw = await request.json()
+        except Exception:
+            raw = None
+        body = _parse_json_object(raw)
+        if body is None:
+            return api_error(400, "invalid_request", "Invalid request body.")
+        theme = body.get("theme") if "theme" in body else None
+        if "theme" in body and (
+            not isinstance(theme, str) or not themes.is_theme(theme)
+        ):
+            return api_error(422, "invalid_theme", "Invalid theme.")
+        bgm_enabled = (
+            body.get("bgm_enabled") if "bgm_enabled" in body else None
+        )
+        if "bgm_enabled" in body and not isinstance(bgm_enabled, bool):
+            return api_error(400, "invalid_request", "Invalid request body.")
+        db.update_event_theme(
+            event_id, theme=theme, bgm_enabled=bgm_enabled
+        )
+        return serialize_event(
+            db.get_event_overview(event_id),
+            include_stats=True,
+            guest_urls=guest_urls(request, event_id),
+            include_failed_count=True,
+            include_detail_stats=True,
+        )
+
+    @app.get("/api/v1/admin/storage")
+    def admin_storage(request: Request):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        now = time.monotonic()
+        cached = storage_cache.get("payload")
+        if cached is None or now - float(storage_cache.get("at", 0.0)) >= 60.0:
+            cached = storage.compute_storage(db, settings)
+            storage_cache["payload"] = cached
+            storage_cache["at"] = now
+        return cached
+
+    @app.get("/api/v1/admin/theme-music")
+    def admin_list_theme_music(request: Request):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        rows = db.list_theme_music()
+        return {
+            "themes": {
+                theme: serialize_theme_music(theme, rows.get(theme))
+                for theme in themes.THEMES
+            },
+            "order": list(themes.THEMES),
+        }
+
+    @app.post("/api/v1/admin/theme-music/{theme}")
+    async def admin_upload_theme_music(request: Request, theme: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        if not themes.is_theme(theme):
+            return api_error(422, "invalid_theme", "Invalid theme.")
+        try:
+            form = await request.form()
+        except Exception:
+            return api_error(400, "invalid_request", "Invalid multipart body.")
+        upload = None
+        for _key, value in form.multi_items():
+            if (
+                hasattr(value, "filename")
+                and hasattr(value, "read")
+                and getattr(value, "filename", None)
+            ):
+                upload = value
+                break
+        if upload is None:
+            return api_error(422, "invalid_audio", "Upload an mp3 or m4a file.")
+        filename = str(upload.filename or "")
+        try:
+            data = await upload.read(themes.THEME_MUSIC_MAX_BYTES + 1)
+        except Exception:
+            return api_error(422, "invalid_audio", "Upload an mp3 or m4a file.")
+        if len(data) > themes.THEME_MUSIC_MAX_BYTES:
+            return api_error(
+                413,
+                "file_too_large",
+                "Audio file is larger than the 20 MB limit.",
+            )
+        try:
+            meta = theme_audio.validate_uploaded_audio(filename, data)
+        except video_module.AudioError:
+            return api_error(
+                422, "invalid_audio", "Only valid mp3 or m4a audio files are accepted."
+            )
+        except ValueError:
+            return api_error(
+                422, "invalid_audio", "Only valid mp3 or m4a audio files are accepted."
+            )
+        directory = theme_music_dir()
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return api_error(
+                503, "storage_unavailable", "Storage is temporarily unavailable."
+            )
+        incoming = directory / f".incoming-{secrets.token_hex(8)}.tmp"
+        try:
+            incoming.write_bytes(data)
+            try:
+                probe = video_module.probe_audio(incoming)
+            except video_module.AudioError:
+                return api_error(
+                    422,
+                    "invalid_audio",
+                    "The uploaded file does not contain a readable audio stream.",
+                )
+            stored_name = (
+                f"{theme}-{secrets.token_hex(8)}.{meta['extension']}"
+            )
+            target = directory / stored_name
+            os.replace(incoming, target)
+        except OSError:
+            incoming.unlink(missing_ok=True)
+            return api_error(
+                503, "storage_unavailable", "Storage is temporarily unavailable."
+            )
+        old = db.get_theme_music(theme)
+        try:
+            row = db.upsert_theme_music(
+                theme=theme,
+                stored_name=stored_name,
+                original_name=meta["original_name"],
+                size_bytes=len(data),
+                duration_sec=probe["duration_s"],
+            )
+        except Exception:
+            target.unlink(missing_ok=True)
+            incoming.unlink(missing_ok=True)
+            return api_error(
+                503, "storage_unavailable", "Storage is temporarily unavailable."
+            )
+        incoming.unlink(missing_ok=True)
+        if old is not None and old["stored_name"] != stored_name:
+            (directory / old["stored_name"]).unlink(missing_ok=True)
+        return JSONResponse(
+            serialize_theme_music(theme, row),
+            status_code=200 if old is not None else 201,
+        )
+
+    @app.delete("/api/v1/admin/theme-music/{theme}")
+    def admin_delete_theme_music(request: Request, theme: str):
+        error = admin_gate_api(request)
+        if error is not None:
+            return error
+        if not themes.is_theme(theme):
+            return api_error(422, "invalid_theme", "Invalid theme.")
+        old = db.delete_theme_music(theme)
+        if old is not None:
+            try:
+                (theme_music_dir() / old["stored_name"]).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return Response(status_code=204)
 
     @app.post("/api/v1/admin/events/{event_id}/toggle-upload")
     def admin_toggle_upload(request: Request, event_id: str):
@@ -1009,7 +1191,7 @@ def register_api_routes(
         event = db.get_event_overview(event_id)
         if event is None:
             return api_error(404, "not_found", "Not found.")
-        return {
+        payload = {
             "id": event["id"],
             "name": event["name"],
             "upload_open": bool(event["upload_open"]),
@@ -1019,7 +1201,15 @@ def register_api_routes(
             "guest_urls": guest_urls(request, event_id),
             "archived": bool(event.get("archived")),
             "message_count": int(event.get("message_count") or 0),
+            "theme": event.get("theme") or themes.DEFAULT_THEME,
+            "bgm_enabled": bool(event.get("bgm_enabled", 1)),
         }
+        response = JSONResponse(payload)
+        if payload["unlocked"]:
+            key, is_new = resolve_guest_key(request, event_id)
+            if is_new:
+                attach_guest_cookie(response, event_id, key)
+        return response
 
     @app.post("/api/v1/events/{event_id}/unlock")
     async def guest_unlock(request: Request, event_id: str):
@@ -1063,6 +1253,13 @@ def register_api_routes(
         event = db.get_event(event_id)
         if event is None or not event_unlocked(request, event):
             return api_error(404, "not_found", "Not found.")
+        sort_raw = request.query_params.get("sort")
+        if sort_raw in (None, "", "new"):
+            sort = None
+        elif sort_raw == "hot":
+            sort = "hot"
+        else:
+            return api_error(400, "invalid_request", "Invalid gallery sort.")
         cursor, since, limit, error = parse_upload_pagination(request)
         if error is not None:
             return error
@@ -1195,6 +1392,46 @@ def register_api_routes(
             "messages": [serialize_message(row) for row in rows],
             "next_cursor": next_cursor,
         }
+
+    @app.get("/api/v1/events/{event_id}/theme-music")
+    def guest_theme_music(request: Request, event_id: str):
+        event = db.get_event(event_id)
+        if event is None or not event_unlocked(request, event):
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        if not bool(event.get("bgm_enabled", 1)):
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        theme = event.get("theme") or themes.DEFAULT_THEME
+        row = db.get_theme_music(theme)
+        if row is None:
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        path = theme_music_dir() / row["stored_name"]
+        if not path.is_file():
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        try:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+        media_type = (
+            "audio/mpeg" if path.suffix.lower() == ".mp3" else "audio/mp4"
+        )
+        etag = f'"{digest}"'
+        headers = {
+            "Cache-Control": "private, max-age=3600, must-revalidate",
+            "ETag": etag,
+            "Accept-Ranges": "bytes",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if_none = request.headers.get("if-none-match")
+        if if_none:
+            for candidate in if_none.split(","):
+                token = candidate.strip()
+                if token == "*":
+                    return Response(status_code=304, headers=headers)
+                if token.startswith("W/"):
+                    token = token[2:].strip()
+                if token == etag:
+                    return Response(status_code=304, headers=headers)
+        return FileResponse(path, media_type=media_type, headers=headers)
 
     # -- status (polling) -------------------------------------------
 

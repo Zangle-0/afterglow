@@ -73,10 +73,59 @@ export function adminListEvents() {
   return apiRequest("/api/v1/admin/events");
 }
 
-export function adminCreateEvent(name, passcode = "", stripMetadata = true) {
-  const body = { name, strip_metadata: Boolean(stripMetadata) };
+export function adminCreateEvent(
+  name,
+  passcode = "",
+  stripMetadata = true,
+  theme = "afterglow",
+  bgmEnabled = true
+) {
+  const body = {
+    name,
+    strip_metadata: Boolean(stripMetadata),
+    theme,
+    bgm_enabled: Boolean(bgmEnabled),
+  };
   if (passcode) body.passcode = passcode;
   return apiRequest("/api/v1/admin/events", { method: "POST", json: body });
+}
+
+export function adminPatchEvent(eventId, patch) {
+  return apiRequest(`/api/v1/admin/events/${encodeURIComponent(eventId)}`, {
+    method: "PATCH",
+    json: patch,
+  });
+}
+
+export function adminListThemeMusic() {
+  return apiRequest("/api/v1/admin/theme-music");
+}
+
+export function adminUploadThemeMusic(theme, file) {
+  const body = new FormData();
+  body.append("file", file);
+  return apiRequest(
+    `/api/v1/admin/theme-music/${encodeURIComponent(theme)}`,
+    { method: "POST", body }
+  );
+}
+
+export function adminDeleteThemeMusic(theme) {
+  return apiRequest(
+    `/api/v1/admin/theme-music/${encodeURIComponent(theme)}`,
+    { method: "DELETE" }
+  );
+}
+
+export function adminGetStorage() {
+  return apiRequest("/api/v1/admin/storage");
+}
+
+export function adminResetUploadLikes(eventId, uploadId) {
+  return apiRequest(
+    `/api/v1/admin/events/${encodeURIComponent(eventId)}/uploads/${uploadId}/likes/reset`,
+    { method: "POST" }
+  );
 }
 
 export function adminGetEvent(eventId) {
@@ -206,23 +255,24 @@ export function guestUnlock(eventId, passcode) {
 
 export async function guestGetGallery(
   eventId,
-  { since, cursor, limit = 100, uploader } = {}
+  { since, cursor, limit = 100, uploader, sort } = {}
 ) {
   const params = new URLSearchParams({ limit: String(limit) });
   if (since !== undefined && since !== null) params.set("since", String(since));
   else if (cursor !== undefined && cursor !== null) params.set("cursor", String(cursor));
   if (uploader) params.set("uploader", uploader);
+  if (sort === "hot") params.set("sort", "hot");
   return apiRequest(
     `/api/v1/events/${encodeURIComponent(eventId)}/gallery?${params.toString()}`
   );
 }
 
-export async function guestGetAllGallery(eventId, { uploader } = {}) {
+export async function guestGetAllGallery(eventId, { uploader, sort } = {}) {
   const all = [];
   let cursor = null;
   let nextSince = null;
   for (let guard = 0; guard < 200; guard += 1) {
-    const page = await guestGetGallery(eventId, { cursor, limit: 200, uploader });
+    const page = await guestGetGallery(eventId, { cursor, limit: 200, uploader, sort });
     all.push(...(page.uploads || []));
     if (!nextSince && page.next_since) nextSince = page.next_since;
     cursor = page.next_cursor;
@@ -324,6 +374,17 @@ export function guestPostMessage(eventId, { nickname, body }) {
     method: "POST",
     json: { nickname, body },
   });
+}
+
+export function guestToggleLike(eventId, uploadId) {
+  return apiRequest(
+    `/api/v1/events/${encodeURIComponent(eventId)}/uploads/${uploadId}/like`,
+    { method: "POST" }
+  );
+}
+
+export function guestThemeMusicUrl(eventId) {
+  return `/api/v1/events/${encodeURIComponent(eventId)}/theme-music`;
 }
 
 export function healthz() {

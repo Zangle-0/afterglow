@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import shutil
 import subprocess
 from pathlib import Path
@@ -29,6 +30,10 @@ POSTER_SECOND = 1
 
 class VideoError(Exception):
     """Video validation or transcoding failed."""
+
+
+class AudioError(Exception):
+    """Theme music audio probing failed."""
 
 
 @functools.lru_cache(maxsize=1)
@@ -372,3 +377,48 @@ def extract_poster(preview: Path, dst: Path) -> None:
         ):
             return
     raise VideoError("poster frame extraction failed")
+
+
+def probe_audio(path: Path) -> dict:
+    """Probe an uploaded theme-music file and return its duration."""
+    if shutil.which("ffprobe") is None:
+        raise AudioError("ffprobe not available")
+    try:
+        result = _run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration:stream=codec_type,codec_name",
+                "-of",
+                "json",
+                str(path),
+            ],
+            timeout=30,
+        )
+    except VideoError as exc:
+        raise AudioError(str(exc)) from exc
+    if result.returncode != 0:
+        raise AudioError("ffprobe could not read the audio file")
+    try:
+        payload = json.loads(result.stdout or "{}")
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise AudioError("ffprobe returned invalid JSON") from exc
+    streams = payload.get("streams") or []
+    audio_streams = [
+        stream for stream in streams if stream.get("codec_type") == "audio"
+    ]
+    if not audio_streams:
+        raise AudioError("no audio stream found")
+    raw_duration = (payload.get("format") or {}).get("duration")
+    try:
+        duration = float(raw_duration)
+    except (TypeError, ValueError):
+        raise AudioError("audio duration unavailable") from None
+    if not math.isfinite(duration) or duration <= 0:
+        raise AudioError("audio duration invalid")
+    return {
+        "duration_s": round(duration, 3),
+        "codec": str(audio_streams[0].get("codec_name") or ""),
+    }

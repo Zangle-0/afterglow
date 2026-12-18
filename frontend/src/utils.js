@@ -204,6 +204,8 @@ const ERROR_CODE_KEYS = {
   ffmpeg_unavailable: "errors.ffmpeg_unavailable",
   storage_unavailable: "errors.storage_unavailable",
   invalid_name: "errors.invalid_name",
+  invalid_theme: "errors.invalid_theme",
+  invalid_audio: "errors.invalid_audio",
   invalid_state: "errors.invalid_state",
   not_found: "errors.not_found",
   network_error: "errors.network_error",
