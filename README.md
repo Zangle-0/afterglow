@@ -27,7 +27,7 @@ on the gallery and big screen after metadata-safe processing.
 > backup. Keep your own copies; a backup script and restore steps are
 > in [DEPLOYMENT.md](DEPLOYMENT.md#backup-and-restore).
 
-## Status: v0.10.0 — first public release
+## Status: v0.11.0 — English UI, danmaku messages, live-photo fixes
 
 The full chain works end to end: create event → QR upload → resumable
 chunked upload → background processing → gallery, big-screen slideshow
@@ -50,6 +50,8 @@ Captured from a local instance with synthetic demo data.
 ![Big screen — 大屏轮播](assets/screenshots/big-screen.png)
 *Big-screen slideshow with QR corner, progress bar and controls.*
 
+<!-- T7 同步时替换为 OpenCode 新截的弹幕大屏图与英文宾客页图，文件名以 T7 提交为准 -->
+
 ![Host admin — 主持人后台](assets/screenshots/host-admin.png)
 *Host admin: QR code, stats, moderation and ZIP export.*
 
@@ -60,18 +62,23 @@ Captured from a local instance with synthetic demo data.
 - **Resumable uploads** — 1MB chunks, byte progress, stall detection,
   automatic retries; processing placeholder cards turn into photos in
   place, and new photos appear live without refreshing.
-- **Gallery + lightbox** — masonry grid, progressive large images,
-  swipe/pinch-zoom/fullscreen, live photos auto-play once.
+- **Gallery + lightbox** — rotating hero photo, masonry grid,
+  progressive large images, swipe/pinch-zoom/fullscreen, live photos
+  auto-play once.
 - **Big screen** — photo slideshow with progress bar and swipe control;
-  videos stay in the gallery. Guestbook messages join the show.
-- **Live photos** — Android Motion Photo and iPhone Live Photo pairing
-  (same name, within 10 minutes, either arrival order).
+  videos stay in the gallery. Guestbook messages float across the
+  screen as danmaku (on by default, can be switched off).
+- **Live photos** — Android Motion Photo (including the newer
+  Container format) and iPhone Live Photo pairing (same name, within
+  10 minutes, either arrival order).
 - **Privacy by default** — originals are never served statically;
   published images strip GPS and device metadata by default (strict
   allow-list). Each event can opt out at creation time; the choice is
   then fixed. HEIC is converted to JPEG, videos get a 720p preview.
 - **Host tools** — moderation (delete/restore with undo), featured
   picks, archive, per-uploader ZIP export, original downloads, stats.
+- **Bilingual UI** — English and Simplified Chinese; follows the
+  browser language, falls back to English.
 - **Self-hosted, single container** — FastAPI + SQLite + React SPA in
   one Docker image; config and uploads in two host directories.
 
@@ -119,7 +126,7 @@ create an event and show the QR code. Guests land on `/e/<event_id>`;
 the big screen is `/e/<event_id>/screen`.
 
 To pin a release, use a version tag instead of `latest`, e.g.
-`docker.io/zangle/afterglow:0.10.0`. Data persists in `./config`
+`docker.io/zangle/afterglow:0.11.0`. Data persists in `./config`
 (database) and `./data` (uploads). To build from source instead, clone
 this repo and run `docker compose up -d --build`. HTTPS reverse proxy,
 backup/restore and upgrades: see [DEPLOYMENT.md](DEPLOYMENT.md).
@@ -161,7 +168,7 @@ pytest -q
 
 `afterglow/static/` is tracked; rebuild and commit it after frontend
 changes (CI enforces this). API contract: `docs/` in the working tree
-(v1.5).
+(v1.4).
 
 ## License
 

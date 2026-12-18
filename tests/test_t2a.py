@@ -434,7 +434,8 @@ def test_sweep_removes_orphans_on_restart(env, caplog):
 
     with caplog.at_level(logging.INFO, logger="afterglow.pipeline"):
         result = pipeline.sweep_event(db, settings.data_dir, event_id)
-    assert result == {"removed": 0, "regenerated": 0}
+    assert result["removed"] == 0 and result["regenerated"] == 0
+    assert result["motion_hits"] == 0 and result["audit_failed"] == 0
     assert "sweep event" in caplog.text
 
 
