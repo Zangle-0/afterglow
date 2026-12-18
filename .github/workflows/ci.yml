@@ -39,6 +39,11 @@ jobs:
             echo "::error title=Static assets out of sync::afterglow/static differs from a fresh frontend build. Run 'cd frontend && npm ci && npm run build' and commit the updated afterglow/static."
             exit 1
           fi
+      - name: Install ffmpeg (video pipeline tests need ffmpeg/ffprobe + libx264)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -hide_banner -encoders | grep libx264
       - name: Install dependencies
         run: pip install -e ".[test]"
       - name: Run tests
