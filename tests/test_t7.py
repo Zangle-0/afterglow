@@ -174,28 +174,29 @@ def _stream(
 
 
 def test_r2_probe_video_prefers_framed_stream_over_zero_frame(monkeypatch):
-    # Real device shape: the framed stream is lower resolution while the
-    # empty stream declares a non-zero container duration (1.182s).
+    # Real device shape (R4 measured): the moving stream is lower resolution
+    # while the full-size still track has nb_frames=1, duration=0 and a
+    # denominator-zero frame rate.
     payload = {
         "streams": [
             _stream(
                 0,
                 1440,
                 1080,
-                nb_frames="113883",
-                duration="1.265",
+                nb_frames="37",
+                duration="1.265367",
                 r_frame_rate="120/1",
             ),
             _stream(
                 1,
                 4032,
                 3024,
-                nb_frames="0",
-                duration="1.182",
-                r_frame_rate="0/0",
+                nb_frames="1",
+                duration="0.000000",
+                r_frame_rate="1/0",
             ),
         ],
-        "format": {"duration": "1.265"},
+        "format": {"duration": "1.265367"},
     }
     seen = _fake_ffprobe_payload(monkeypatch, payload)
     info = video_module.probe_video(Path("pixel-motion.mp4"))
@@ -204,6 +205,44 @@ def test_r2_probe_video_prefers_framed_stream_over_zero_frame(monkeypatch):
     assert info["video_codec"] == "h264"
     entries = seen["args"][seen["args"].index("-show_entries") + 1]
     assert "nb_frames" in entries and "stream_disposition=attached_pic" in entries
+
+
+def test_r4_probe_video_fallback_uses_frame_count_and_accepts_single_still(
+    monkeypatch,
+):
+    still = _stream(
+        0,
+        1920,
+        1080,
+        nb_frames="1",
+        duration="0.000000",
+        r_frame_rate="1/0",
+    )
+    low_res_clip = _stream(
+        1,
+        640,
+        480,
+        nb_frames="3",
+        duration="0.000000",
+        r_frame_rate="0/0",
+    )
+    payload = {
+        "streams": [still, low_res_clip],
+        "format": {"duration": "1.0"},
+    }
+    _fake_ffprobe_payload(monkeypatch, payload)
+    info = video_module.probe_video(Path("no-moving-stream.mp4"))
+    assert info["stream_index"] == 1
+    assert (info["width"], info["height"]) == (640, 480)
+
+    only_still = {
+        "streams": [still],
+        "format": {"duration": "1.0"},
+    }
+    _fake_ffprobe_payload(monkeypatch, only_still)
+    fallback = video_module.probe_video(Path("still-only.mp4"))
+    assert fallback["stream_index"] == 0
+    assert (fallback["width"], fallback["height"]) == (1920, 1080)
 
 
 def test_r3_probe_video_missing_nb_frames_uses_duration_and_rate(monkeypatch):
@@ -289,19 +328,15 @@ def test_r2_transcode_preview_dual_stream_uses_framed_stream(tmp_path):
             "-f",
             "lavfi",
             "-i",
-            "color=c=red:size=1280x720:rate=1:duration=1",
+            "color=c=red:size=1920x1080:rate=1:duration=0.1",
             "-map",
             "0:v",
             "-map",
             "1:v",
-            "-c:v:0",
+            "-c:v",
             "libx264",
-            "-pix_fmt:v:0",
+            "-pix_fmt",
             "yuv420p",
-            "-c:v:1",
-            "mjpeg",
-            "-disposition:v:1",
-            "attached_pic",
             str(src),
         ],
         capture_output=True,
@@ -331,7 +366,7 @@ def test_r2_transcode_preview_dual_stream_uses_framed_stream(tmp_path):
     )
     stream = json.loads(probe.stdout)["streams"][0]
     assert (stream["width"], stream["height"]) == (640, 480)
-    assert int(stream["nb_frames"]) > 0
+    assert int(stream["nb_frames"]) > 1
 
 
 def test_r2_sweep_failed_live_conversion_preserves_existing_photo(

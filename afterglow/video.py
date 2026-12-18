@@ -115,13 +115,23 @@ def _has_positive_frame_rate(value) -> bool:
     return rate is not None and rate > 0
 
 
+def _frame_count(stream: dict) -> float | None:
+    if "nb_frames" not in stream:
+        return None
+    return _as_number(stream.get("nb_frames"))
+
+
 def _has_frames(stream: dict) -> bool:
-    # nb_frames is authoritative when ffprobe provides a numeric value:
-    # a zero-frame track may still declare a non-zero container duration.
-    if "nb_frames" in stream:
-        frame_count = _as_number(stream.get("nb_frames"))
-        if frame_count is not None:
-            return frame_count > 0
+    """Whether this is a moving video stream (R4 selection rule).
+
+    A moving stream needs positive duration, a valid positive frame rate,
+    and either an unknown frame count or more than one frame. Single-frame
+    still tracks (including full-resolution stills carried as video) and
+    zero-frame tracks are not moving streams.
+    """
+    frame_count = _frame_count(stream)
+    if frame_count is not None and frame_count <= 1:
+        return False
     duration = _as_number(stream.get("duration"))
     if duration is None or duration <= 0:
         return False
@@ -146,16 +156,37 @@ def _select_video_stream(video_streams: list[dict]) -> dict:
     ]
     if not candidates:
         candidates = list(video_streams)
-    framed = [stream for stream in candidates if _has_frames(stream)]
-    pool = framed or candidates
 
-    def rank(stream: dict) -> tuple[int, int]:
+    def area_index(stream: dict) -> tuple[int, int]:
         width = max(_as_int(stream.get("width")), 0)
         height = max(_as_int(stream.get("height")), 0)
         index = _as_int(stream.get("index"), 1 << 30)
         return (-(width * height), index)
 
-    return min(pool, key=rank)
+    # Moving streams always win over single-frame still tracks and empty
+    # tracks, regardless of resolution.
+    moving = [stream for stream in candidates if _has_frames(stream)]
+    if moving:
+        return min(moving, key=area_index)
+
+    # No moving stream: prefer tracks that actually carry frames, most
+    # frames first, then larger area.
+    counted = [
+        stream
+        for stream in candidates
+        if (_frame_count(stream) or 0) > 0
+    ]
+    if counted:
+        return min(
+            counted,
+            key=lambda stream: (
+                -int(_frame_count(stream) or 0),
+                *area_index(stream),
+            ),
+        )
+
+    # No frame count information at all: keep the previous area/index rule.
+    return min(candidates, key=area_index)
 
 
 def probe_video(path: Path) -> dict:
