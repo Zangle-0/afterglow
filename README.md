@@ -7,6 +7,8 @@
 
 # 追忆 Afterglow
 
+English | [简体中文](README.zh-CN.md)
+
 Self-hosted QR photo collection and live wall for gatherings: the host
 creates an event and shows a QR code, guests scan it and upload photos
 and videos from their own phones — no account, no app install. Photos
@@ -506,7 +508,7 @@ restore steps above. Always keep the backup made before upgrading.
 | --- | --- | --- |
 | `ADMIN_PASSWORD` | yes | Host admin password (single shared secret; generate random). |
 | `LAN_BASE_URL` | no | LAN base URL for the on-site QR (no trailing slash). Falls back to the request Host. |
-| `PUBLIC_BASE_URL` | no | Public HTTPS base URL for the second QR; when set, both QR codes are shown. |
+| `PUBLIC_BASE_URL` | no | Public HTTPS base URL; when the current origin's host matches it, the QR code is labelled 公网, otherwise 局域网. |
 | `PORT` | no | Host listen port in Compose (default `8000`). |
 | `MAX_UPLOAD_MB` | no | Per-photo upload limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video upload limit in MB (default `500`); duration is uncapped. |
@@ -516,7 +518,7 @@ restore steps above. Always keep the backup made before upgrading.
 | `AFTERGLOW_UID` | no | Host uid the container runs as (default `10001`; set to `$(id -u)` in Quick start). |
 | `AFTERGLOW_GID` | no | Host gid the container runs as (default `10001`). |
 | `AFTERGLOW_IMAGE` | no | Docker Hub image repository override (default `docker.io/zangle/afterglow`). |
-| `AFTERGLOW_TAG` | no | Image tag for GHCR Compose (default `latest`; pin e.g. `0.10.0`). |
+| `AFTERGLOW_TAG` | no | Image tag for the Hub Compose file (default `latest`; pin e.g. `0.10.0`). |
 
 ## Deployment verification
 
@@ -532,12 +534,13 @@ restore steps above. Always keep the backup made before upgrading.
   Compose volumes/env to the two-directory layout and the application
   code; NAS rolling verification of the v0.10.0 image is recorded by the
   T6 review/deployment run.
-- **arm64**: built by the GitHub Actions release workflow with
-  `docker/setup-qemu-action` + `docker/build-push-action`; local QEMU
-  build was not verified on the Windows development host. Treat arm64
-  as **CI-built, not locally verified** until the first release
-  workflow run completes. The release workflow publishes a multi-arch
-  manifest (linux/amd64 + linux/arm64).
+- **arm64**: the v0.10.0 Docker Hub image is published as a multi-arch
+  manifest (linux/amd64 + linux/arm64); the arm64 image was built and
+  pushed and its manifest inspected, and the amd64 image passed an
+  anonymous pull + container smoke test. Running the arm64 image
+  (device or emulation) is still a pending verification item. The
+  GitHub Actions release workflow rebuilds the same multi-arch manifest
+  with `docker/setup-qemu-action` + `docker/build-push-action`.
 - The development host has no Docker daemon, so local verification
   covers the Python test suite, Vite build/static consistency, the
   Quick-start environment/commands, backup/restore rehearsal and the
@@ -556,9 +559,9 @@ restore steps above. Always keep the backup made before upgrading.
   5/min, unlock 10/min, guest messages 10/min). They are best-effort
   abuse protection for a single-container deployment, not a distributed
   quota across replicas; use the reverse proxy/firewall for public entry.
-- **Distribution is Docker/GHCR + Compose only** (no PyPI/npm
-  packages); ZIP export is one archive stream (no split volumes), and
-  backups are manual/scripted (no built-in scheduler).
+- **Distribution is Docker (Docker Hub/GHCR) + Compose only** (no
+  PyPI/npm packages); ZIP export is one archive stream (no split
+  volumes), and backups are manual/scripted (no built-in scheduler).
 
 ## Development
 
