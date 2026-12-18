@@ -8,7 +8,7 @@ RUN npm run build
 
 FROM python:3.12-slim
 
-ARG VERSION=0.11.0
+ARG VERSION=0.12.0
 ARG SOURCE_URL=""
 
 LABEL org.opencontainers.image.title="追忆 Afterglow" \

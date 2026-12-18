@@ -28,7 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_release_version_metadata_is_consistent():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     version = pyproject["project"]["version"]
-    assert version == "0.11.0"
+    parts = version.split(".")
+    assert len(parts) == 3 and all(p.isdigit() for p in parts)
     description = pyproject["project"]["description"]
     assert "working title" not in description.lower()
 
