@@ -106,3 +106,109 @@ def test_h1_trusted_peer_uses_xff_first_hop(monkeypatch, tmp_path):
         headers={"X-Forwarded-For": "203.0.113.50"},
     )
     assert exhausted.status_code == 429
+
+
+def test_h2_cookie_v2_expiry_tamper_and_legacy_v1_rejected():
+    from afterglow import security
+
+    value = security.admin_cookie_value("pw", expires_at=2000)
+    assert value.startswith("v2.2000.")
+    assert security.is_admin_cookie("pw", value, now=1999) is True
+    assert security.is_admin_cookie("pw", value, now=2000) is False
+    parts = value.split(".")
+    tampered = f"{parts[0]}.9999.{parts[2]}"
+    assert security.is_admin_cookie("pw", tampered, now=1999) is False
+    legacy_admin = security._sign("pw", "afterglow-admin-v1")
+    assert security.is_admin_cookie("pw", legacy_admin, now=1) is False
+
+    event_value = security.event_cookie_value(
+        "pw", "event-id", "hash", expires_at=2000
+    )
+    assert event_value.startswith("v2.2000.")
+    assert security.is_event_cookie(
+        "pw", "event-id", "hash", event_value, now=1999
+    ) is True
+    assert security.is_event_cookie(
+        "pw", "event-id", "hash", event_value, now=2000
+    ) is False
+    assert security.is_event_cookie(
+        "pw", "event-id", "hash", tampered, now=1999
+    ) is False
+    legacy_event = security._sign(
+        "pw", "afterglow-event-v1:event-id:hash"
+    )
+    assert security.is_event_cookie(
+        "pw", "event-id", "hash", legacy_event, now=1
+    ) is False
+
+
+def test_h2_cookie_secure_auto_and_max_age(monkeypatch, tmp_path):
+    https = _settings(
+        monkeypatch,
+        tmp_path / "https",
+        PUBLIC_BASE_URL="https://afterglow.example",
+        COOKIE_SECURE="auto",
+    )
+    assert https.cookie_secure_enabled is True
+    app = create_app(https)
+    client = TestClient(app, base_url="https://testserver")
+    login = client.post(
+        "/api/v1/admin/login", json={"password": "test-admin-password"}
+    )
+    assert login.status_code == 204
+    header = login.headers["set-cookie"].lower()
+    assert "secure" in header
+    assert "max-age=2592000" in header
+    assert "httponly" in header and "samesite=lax" in header
+    event = client.post(
+        "/api/v1/admin/events",
+        json={"name": "Cookie Secure", "passcode": "secret"},
+    ).json()
+    guest = TestClient(app, base_url="https://testserver")
+    unlock = guest.post(
+        f"/api/v1/events/{event['id']}/unlock",
+        json={"passcode": "secret"},
+    )
+    assert unlock.status_code == 204
+    guest_header = unlock.headers["set-cookie"].lower()
+    assert "secure" in guest_header
+    assert "max-age=2592000" in guest_header
+
+    http = _settings(
+        monkeypatch,
+        tmp_path / "http",
+        PUBLIC_BASE_URL="http://192.168.1.10:8000",
+        COOKIE_SECURE="auto",
+    )
+    assert http.cookie_secure_enabled is False
+    http_client = TestClient(create_app(http))
+    plain_login = http_client.post(
+        "/api/v1/admin/login", json={"password": "test-admin-password"}
+    )
+    assert "secure" not in plain_login.headers["set-cookie"].lower()
+
+    forced_on = _settings(
+        monkeypatch,
+        tmp_path / "forced",
+        PUBLIC_BASE_URL="http://192.168.1.10:8000",
+        COOKIE_SECURE="true",
+    )
+    assert forced_on.cookie_secure_enabled is True
+    forced_client = TestClient(create_app(forced_on), base_url="https://testserver")
+    forced_login = forced_client.post(
+        "/api/v1/admin/login", json={"password": "test-admin-password"}
+    )
+    assert "secure" in forced_login.headers["set-cookie"].lower()
+
+    forced_off = _settings(
+        monkeypatch,
+        tmp_path / "off",
+        PUBLIC_BASE_URL="https://afterglow.example",
+        COOKIE_SECURE="false",
+    )
+    assert forced_off.cookie_secure_enabled is False
+    off_client = TestClient(create_app(forced_off))
+    off_login = off_client.post(
+        "/api/v1/admin/login", json={"password": "test-admin-password"}
+    )
+    assert "secure" not in off_login.headers["set-cookie"].lower()

@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import time
 
 ADMIN_COOKIE = "pa_admin"
 
@@ -65,15 +66,67 @@ def _sign(secret: str, message: str) -> str:
     return mac.hexdigest()
 
 
-def admin_cookie_value(admin_password: str) -> str:
-    return _sign(admin_password, "afterglow-admin-v1")
+def _cookie_expiry(days: int, now: float | None) -> int:
+    base = int(time.time() if now is None else now)
+    return base + int(days) * 86400
 
 
-def is_admin_cookie(admin_password: str, cookie_value: str | None) -> bool:
-    if not admin_password or not cookie_value:
+def _cookie_value(
+    secret: str, purpose: str, binding: str, expires_at: int
+) -> str:
+    expiry = int(expires_at)
+    payload = f"afterglow-{purpose}-v2:{binding}:{expiry}" if binding else (
+        f"afterglow-{purpose}-v2:{expiry}"
+    )
+    return f"v2.{expiry}.{_sign(secret, payload)}"
+
+
+def _valid_cookie(
+    secret: str,
+    purpose: str,
+    binding: str,
+    cookie_value: str | None,
+    now: float | None,
+) -> bool:
+    if not secret or not cookie_value:
         return False
-    return hmac.compare_digest(
-        cookie_value, admin_cookie_value(admin_password)
+    parts = cookie_value.split(".")
+    if len(parts) != 3 or parts[0] != "v2":
+        return False
+    try:
+        expiry = int(parts[1])
+    except (TypeError, ValueError):
+        return False
+    current = time.time() if now is None else now
+    if expiry <= current:
+        return False
+    expected = _cookie_value(secret, purpose, binding, expiry).split(".", 2)[2]
+    return hmac.compare_digest(parts[2], expected)
+
+
+def admin_cookie_value(
+    admin_password: str,
+    expires_at: int | None = None,
+    *,
+    days: int = 30,
+    now: float | None = None,
+) -> str:
+    expiry = (
+        int(expires_at)
+        if expires_at is not None
+        else _cookie_expiry(days, now)
+    )
+    return _cookie_value(admin_password, "admin", "", expiry)
+
+
+def is_admin_cookie(
+    admin_password: str,
+    cookie_value: str | None,
+    *,
+    now: float | None = None,
+) -> bool:
+    return _valid_cookie(
+        admin_password, "admin", "", cookie_value, now
     )
 
 
@@ -81,10 +134,29 @@ def event_cookie_name(event_id: str) -> str:
     return f"pa_ev_{event_id}"
 
 
-def event_cookie_value(admin_password: str, event_id: str, passcode_hash: str) -> str:
+def event_cookie_value(
+    admin_password: str,
+    event_id: str,
+    passcode_hash: str,
+    expires_at: int | None = None,
+    *,
+    days: int = 30,
+    now: float | None = None,
+) -> str:
     # Bind the cookie to the current passcode hash so changing the
-    # passcode invalidates previously issued cookies.
-    return _sign(admin_password, f"afterglow-event-v1:{event_id}:{passcode_hash}")
+    # passcode invalidates previously issued cookies. v2 also binds
+    # expiry and purpose.
+    expiry = (
+        int(expires_at)
+        if expires_at is not None
+        else _cookie_expiry(days, now)
+    )
+    return _cookie_value(
+        admin_password,
+        "event",
+        f"{event_id}:{passcode_hash}",
+        expiry,
+    )
 
 
 def is_event_cookie(
@@ -92,9 +164,15 @@ def is_event_cookie(
     event_id: str,
     passcode_hash: str | None,
     cookie_value: str | None,
+    *,
+    now: float | None = None,
 ) -> bool:
-    if not passcode_hash or not cookie_value:
+    if not passcode_hash:
         return False
-    return hmac.compare_digest(
-        cookie_value, event_cookie_value(admin_password, event_id, passcode_hash)
+    return _valid_cookie(
+        admin_password,
+        "event",
+        f"{event_id}:{passcode_hash}",
+        cookie_value,
+        now,
     )

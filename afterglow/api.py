@@ -559,7 +559,11 @@ def register_api_routes(
         response = Response(status_code=204)
         response.set_cookie(
             security.ADMIN_COOKIE,
-            security.admin_cookie_value(settings.admin_password),
+            security.admin_cookie_value(
+                settings.admin_password, days=settings.admin_session_days
+            ),
+            max_age=settings.admin_session_days * 86400,
+            secure=settings.cookie_secure_enabled,
             httponly=True,
             samesite="lax",
         )
@@ -568,7 +572,12 @@ def register_api_routes(
     @app.post("/api/v1/admin/logout")
     def admin_logout():
         response = Response(status_code=204)
-        response.delete_cookie(security.ADMIN_COOKIE)
+        response.delete_cookie(
+            security.ADMIN_COOKIE,
+            secure=settings.cookie_secure_enabled,
+            httponly=True,
+            samesite="lax",
+        )
         return response
 
     # -- admin events -----------------------------------------------
@@ -951,8 +960,13 @@ def register_api_routes(
         response.set_cookie(
             security.event_cookie_name(event_id),
             security.event_cookie_value(
-                settings.admin_password, event_id, event["passcode_hash"]
+                settings.admin_password,
+                event_id,
+                event["passcode_hash"],
+                days=settings.admin_session_days,
             ),
+            max_age=settings.admin_session_days * 86400,
+            secure=settings.cookie_secure_enabled,
             httponly=True,
             samesite="lax",
         )

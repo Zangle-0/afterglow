@@ -108,6 +108,8 @@ curl -fsS http://127.0.0.1:8000/healthz
 | `LAN_BASE_URL` | 否 | 现场二维码指向的局域网地址。 |
 | `PUBLIC_BASE_URL` | 否 | 公网 HTTPS 地址；当前访问域名与它一致时二维码标「公网」。 |
 | `TRUSTED_PROXY_CIDRS` | 否 | 可信反代的 CIDR 列表（逗号分隔）；空＝永不信任 `X-Forwarded-For`；同机 Lucky 反代可填 `127.0.0.1/32`。 |
+| `ADMIN_SESSION_DAYS` | 否 | 主持人与活动 Cookie 有效期天数（默认 `30`）；v2 签名 Cookie 到期自动失效。 |
+| `COOKIE_SECURE` | 否 | `auto`（默认：`PUBLIC_BASE_URL` 为 https 时加 Secure）、`true` 或 `false`，管理员与活动 Cookie 同规则。 |
 | `PORT` | 否 | Compose 宿主监听端口（默认 `8000`）。 |
 | `MAX_UPLOAD_MB` | 否 | 单张照片上限 MB（默认 `25`）。 |
 | `MAX_VIDEO_MB` | 否 | 单个视频上限 MB（默认 `500`）。 |

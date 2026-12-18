@@ -95,6 +95,19 @@ class Settings:
                         f"{part!r} is not a valid CIDR"
                     ) from None
         self.trusted_proxy_cidrs: tuple = tuple(trusted_networks)
+        admin_days_raw = env("ADMIN_SESSION_DAYS", "30") or "30"
+        try:
+            self.admin_session_days: int = int(admin_days_raw)
+        except ValueError:
+            raise ConfigurationError(
+                f"Invalid ADMIN_SESSION_DAYS value {admin_days_raw!r}: expected an integer"
+            ) from None
+        cookie_secure = (env("COOKIE_SECURE", "auto") or "auto").lower()
+        if cookie_secure not in ("auto", "true", "false"):
+            raise ConfigurationError(
+                f"Invalid COOKIE_SECURE value {cookie_secure!r}: expected auto, true or false"
+            )
+        self.cookie_secure: str = cookie_secure
         self.port: int = int(env("PORT", "8000") or "8000")
         max_mb_raw = env("MAX_UPLOAD_MB", "25") or "25"
         try:
@@ -117,6 +130,14 @@ class Settings:
     @property
     def admin_configured(self) -> bool:
         return bool(self.admin_password)
+
+    @property
+    def cookie_secure_enabled(self) -> bool:
+        if self.cookie_secure == "true":
+            return True
+        if self.cookie_secure == "false":
+            return False
+        return self.public_base_url.lower().startswith("https://")
 
 
 def get_settings() -> Settings:
