@@ -853,18 +853,6 @@ export default function ScreenPage({ eventId }) {
         </div>
       )}
 
-      {current && current.kind === "upload" ? (
-        <div className={`screen-caption ${uiHidden ? "hidden" : ""}`}>
-          <span className="ava" style={{ background: avatarColor(uploader) }}>
-            {initials(uploader)}
-          </span>
-          <div className="cb">
-            <b>{uploader}</b>
-            <span>{formatShortTime(displayTime(currentUpload), true)} 上传</span>
-          </div>
-        </div>
-      ) : null}
-
       {hasSlide && current.isNew && showNewTag ? (
         <div className={`newtag ${showNewTag ? "show" : ""}`}>
           {current.kind === "message" ? "新留言上墙" : "新照片上墙"}
@@ -882,10 +870,22 @@ export default function ScreenPage({ eventId }) {
       ) : null}
 
       {hasSlide ? (
-        <div
-          className={`screen-controls ${uiHidden ? "hidden" : ""}`}
-          onClick={(event) => event.stopPropagation()}
-        >
+        <div className="screen-bottom">
+          {current && current.kind === "upload" ? (
+            <div className={`screen-caption ${uiHidden ? "hidden" : ""}`}>
+              <span className="ava" style={{ background: avatarColor(uploader) }}>
+                {initials(uploader)}
+              </span>
+              <div className="cb">
+                <b>{uploader}</b>
+                <span>{formatShortTime(displayTime(currentUpload), true)} 上传</span>
+              </div>
+            </div>
+          ) : null}
+          <div
+            className={`screen-controls ${uiHidden ? "hidden" : ""}`}
+            onClick={(event) => event.stopPropagation()}
+          >
           <button
             type="button"
             className="ctl"
@@ -931,6 +931,7 @@ export default function ScreenPage({ eventId }) {
             {isFullscreen ? "退出全屏" : "全屏"}
           </button>
           <span className="screen-hint">空格 暂停 · 方向键 切换 · H 隐藏 · F 全屏</span>
+          </div>
         </div>
       ) : null}
     </div>
