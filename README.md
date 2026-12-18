@@ -7,6 +7,8 @@
 
 # 追忆 Afterglow
 
+<p align="center"><strong>Afterglow — Every moment, one shared memory.</strong></p>
+
 English | [简体中文](README.zh-CN.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -20,7 +22,6 @@ and videos from their own phones — no account, no app install. Photos
 land on your own server, organized per event and per guest, and appear
 on the gallery and big screen after metadata-safe processing.
 
-> *Afterglow — everyone's photos, one shared memory.*
 
 > [!IMPORTANT]
 > Afterglow keeps your guests' photos on your own server — it is not a

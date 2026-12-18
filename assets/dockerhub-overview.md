@@ -4,13 +4,14 @@
 
 # 追忆 Afterglow
 
+**Afterglow — Every moment, one shared memory.**
+
 Self-hosted QR photo collection and live wall for gatherings: the host
 creates an event and shows a QR code, guests scan it and upload photos
 and videos from their own phones — no account, no app install. Photos
 land on your own server, organized per event and per guest, and appear
 on the gallery and big screen after metadata-safe processing.
 
-> *Afterglow — everyone's photos, one shared memory.*
 
 Source code, full documentation and issue tracker:
 **[github.com/Zangle-0/afterglow](https://github.com/Zangle-0/afterglow)**

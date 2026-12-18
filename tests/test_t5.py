@@ -45,8 +45,9 @@ def test_release_version_metadata_is_consistent():
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"## Status: v{version}" in readme
-    first_paragraph = readme.split("\n> ", 1)[0]
-    assert "Self-hosted QR photo collection and live wall for gatherings" in first_paragraph
+    head = readme[:2000]
+    assert "Self-hosted QR photo collection and live wall for gatherings" in head
+    assert "Afterglow — Every moment, one shared memory." in head
     assert description.startswith("Self-hosted QR photo collection and live wall for gatherings")
 
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")

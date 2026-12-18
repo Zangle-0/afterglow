@@ -7,6 +7,8 @@
 
 # 追忆 Afterglow
 
+<p align="center"><strong>追忆 —— 让每个人的瞬间，汇聚成共同的回忆。</strong></p>
+
 [English](README.md) | 简体中文
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -16,7 +18,6 @@
 
 为聚会而生的自托管扫码照片收集与实时墙：主持人创建活动、出示二维码，宾客扫码后用自己的手机上传照片和视频——无需账号、无需安装 App。照片落在你自己的服务器上，按活动、按宾客整理，经过元数据安全处理后出现在画廊与大屏上。
 
-> *追忆 Afterglow —— 大家的照片，一份共同的回忆。*
 
 > [!IMPORTANT]
 > 追忆把宾客的照片存在你自己的服务器上——它不是备份。请自己保留副本；备份脚本与恢复步骤见 [DEPLOYMENT.zh-CN.md](DEPLOYMENT.zh-CN.md#备份与恢复)。
