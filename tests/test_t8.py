@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import ipaddress
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import threading
 import hashlib
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -730,6 +732,7 @@ def test_h6_legacy_layout_migrates_and_media_works(monkeypatch, tmp_path):
         assert event["dir_name"] == "2026-12-01-Legacy Event"
         new_root = settings.upload_dir / event["dir_name"]
         assert (new_root / ".event.json").is_file()
+        assert not (new_root / ".legacy").exists()
         assert not old_root.exists()
         assert (new_root / "IMG_0001.jpg").is_file()
         assert (new_root / "IMG_0001-2.jpg").is_file()
@@ -776,6 +779,137 @@ def test_h6_legacy_layout_migrates_and_media_works(monkeypatch, tmp_path):
             app.state.worker._thread.join(timeout=5)
 
 
+def test_h6_legacy_unaccounted_files_preserved_in_legacy(
+    monkeypatch, tmp_path, caplog
+):
+    settings = _settings(monkeypatch, tmp_path)
+    db, _upload_ids, old_root = _seed_legacy_event(settings)
+    upload_orphan = old_root / "uploads" / "Alex" / "orphan.txt"
+    upload_orphan.write_text("orphan payload must stay private", encoding="utf-8")
+    root_note = old_root / "host-note.txt"
+    root_note.write_text("loose root payload", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="afterglow.layout"):
+        result = layout.migrate_legacy_layout(db, settings.upload_dir)
+    assert result == {"moved": 1, "skipped": 0, "failed": 0}
+    event = db.get_event("ev_legacy")
+    new_root = settings.upload_dir / event["dir_name"]
+    legacy = new_root / ".legacy"
+    assert (legacy / "uploads" / "Alex" / "orphan.txt").read_text(
+        encoding="utf-8"
+    ) == "orphan payload must stay private"
+    assert (legacy / "host-note.txt").read_text(encoding="utf-8") == (
+        "loose root payload"
+    )
+    assert not old_root.exists()
+
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "afterglow.layout"
+        and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert "2 unaccounted legacy file(s)" in warnings[0]
+    assert "uploads/Alex/orphan.txt" in warnings[0]
+    assert "host-note.txt" in warnings[0]
+    assert "orphan payload" not in warnings[0]
+    assert "loose root payload" not in warnings[0]
+
+    # .legacy is preserve-only: startup sweep, media API, and ZIP export ignore it.
+    app = create_app(settings)
+    try:
+        client = TestClient(app)
+        assert (
+            client.post(
+                "/api/v1/admin/login",
+                json={"password": "test-admin-password"},
+            ).status_code
+            == 204
+        )
+        zip_resp = client.get("/api/v1/admin/events/ev_legacy/export.zip")
+        assert zip_resp.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as archive:
+            names = archive.namelist()
+        assert names
+        assert not any(
+            "orphan" in name or "host-note" in name or ".legacy" in name
+            for name in names
+        )
+        assert (legacy / "uploads" / "Alex" / "orphan.txt").is_file()
+        assert (legacy / "host-note.txt").is_file()
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def test_h6_legacy_collision_keeps_existing_copy_and_source(
+    monkeypatch, tmp_path, caplog
+):
+    settings = _settings(monkeypatch, tmp_path)
+    db, upload_ids, old_root = _seed_legacy_event(
+        settings, event_id="ev_collision", name="Collision"
+    )
+    source = old_root / "uploads" / "Alex" / "orphan.txt"
+    source.write_text("incoming source", encoding="utf-8")
+    target = settings.upload_dir / "2026-12-01-Collision"
+    existing = target / ".legacy" / "uploads" / "Alex" / "orphan.txt"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("existing preserved copy", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="afterglow.layout"):
+        result = layout.migrate_legacy_layout(db, settings.upload_dir)
+    assert result == {"moved": 1, "skipped": 0, "failed": 0}
+    assert db.get_event("ev_collision")["dir_name"] == "2026-12-01-Collision"
+    assert db.get_upload(upload_ids[0])["stored_path"].startswith(
+        "2026-12-01-Collision/"
+    )
+    assert existing.read_text(encoding="utf-8") == "existing preserved copy"
+    assert source.read_text(encoding="utf-8") == "incoming source"
+    assert old_root.is_dir()
+    assert "skipped existing 1" in caplog.text
+    assert "uploads/Alex/orphan.txt" in caplog.text
+
+    # A restart retries without overwriting the preserved copy or deleting source.
+    with caplog.at_level(logging.WARNING, logger="afterglow.layout"):
+        again = layout.migrate_legacy_layout(db, settings.upload_dir)
+    assert again["failed"] == 0 and again["skipped"] >= 1
+    assert existing.read_text(encoding="utf-8") == "existing preserved copy"
+    assert source.read_text(encoding="utf-8") == "incoming source"
+    assert not list((target / ".legacy" / "uploads" / "Alex").glob("orphan-*"))
+
+
+def test_h6_legacy_resume_does_not_remigrate_already_preserved_file(
+    monkeypatch, tmp_path, caplog
+):
+    settings = _settings(monkeypatch, tmp_path)
+    db, _upload_ids, old_root = _seed_legacy_event(
+        settings, event_id="ev_resume", name="Resume Preserve"
+    )
+    old_root_already = old_root / "uploads" / "Alex" / "already.txt"
+    old_root_already.write_text("stale source", encoding="utf-8")
+    target = settings.upload_dir / "2026-12-01-Resume Preserve"
+    already = target / ".legacy" / "uploads" / "Alex" / "already.txt"
+    already.parent.mkdir(parents=True)
+    already.write_text("moved before interruption", encoding="utf-8")
+    old_root_already.unlink()
+    later = old_root / "uploads" / "Alex" / "later.txt"
+    later.write_text("not moved yet", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="afterglow.layout"):
+        result = layout.migrate_legacy_layout(db, settings.upload_dir)
+    assert result["failed"] == 0
+    assert already.read_text(encoding="utf-8") == "moved before interruption"
+    assert not (target / ".legacy" / "uploads" / "Alex" / "already-2.txt").exists()
+    assert (
+        target / ".legacy" / "uploads" / "Alex" / "later.txt"
+    ).read_text(encoding="utf-8") == "not moved yet"
+    assert "already.txt" not in caplog.text
+    assert "later.txt" in caplog.text
+    assert not old_root.exists()
+
+
 def test_h6_migration_resumes_half_done_and_preserves_on_failure(
     monkeypatch, tmp_path
 ):
@@ -783,6 +917,8 @@ def test_h6_migration_resumes_half_done_and_preserves_on_failure(
     db, upload_ids, old_root = _seed_legacy_event(
         settings, event_id="ev_half", name="Half Done"
     )
+    orphan = old_root / "uploads" / "Alex" / "orphan-half.txt"
+    orphan.write_text("half migration orphan", encoding="utf-8")
     target = settings.upload_dir / "2026-12-01-Half Done"
     target.mkdir(parents=True)
     old_original = settings.upload_dir / db.get_upload(upload_ids[0])["stored_path"]
@@ -799,6 +935,7 @@ def test_h6_migration_resumes_half_done_and_preserves_on_failure(
     assert db.get_event("ev_half")["dir_name"] is None
     assert db.get_upload(upload_ids[0])["stored_path"].startswith("events/ev_half/")
     assert old_original.is_file()
+    assert orphan.is_file()
     monkeypatch.setattr(layout, "_copy_file_if_needed", real_copy)
     result2 = layout.migrate_legacy_layout(db, settings.upload_dir)
     assert result2["failed"] == 0
@@ -806,6 +943,10 @@ def test_h6_migration_resumes_half_done_and_preserves_on_failure(
     assert db.get_event("ev_half")["dir_name"] == "2026-12-01-Half Done"
     assert (target / ".event.json").is_file()
     assert (target / "IMG_0001-2.jpg").is_file()
+    assert (
+        target / ".legacy" / "uploads" / "Alex" / "orphan-half.txt"
+    ).read_text(encoding="utf-8") == "half migration orphan"
+    assert not old_root.exists()
 
 
 def test_h6_delete_published_rebuild_and_rename_keeps_dir(monkeypatch, tmp_path):

@@ -81,6 +81,10 @@ The two directories are the complete self-hosted state:
     four + `preview`). **`.published` is a regenerable cache and may be
     deleted**; startup sweep rebuilds it from originals;
   - `.partial/<session_id>/...` — unfinished chunks.
+  - `.legacy/...` — only created when legacy-layout migration finds files not
+    referenced by the database (same relative paths as under the old event
+    directory); ignored by media serving, sweep, and ZIP export, and safe to
+    delete manually after review.
 - Legacy `data/events/<event_id>/...` layouts are migrated automatically
   at startup (originals become flat/renamed, `published` → `.published`,
   `partial` → `.partial`); `.event.json` marks a completed event migration.

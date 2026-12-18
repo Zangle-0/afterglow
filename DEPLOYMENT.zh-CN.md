@@ -52,6 +52,7 @@ server {
   - `<原图文件>` —— 原图平铺在活动目录根下、保留访客原名（重名加 `-2`、`-3`）；实况动态源同目录同主名 `<原图主名>_motion.mp4`；
   - `.published/<upload_id>/...` —— 派生变体（`publish`/`large`/`medium`/`thumb`；视频 `preview`/`poster`/`poster_thumb`；实况静态四档 + `preview`）。**`.published` 是可再生缓存，可删除**；启动清扫会按原图重建；
   - `.partial/<session_id>/...` —— 未完成分片。
+  - `.legacy/...` —— 仅在旧布局迁移发现数据库未引用的文件时生成（保留其在旧活动目录中的相对路径）；媒体服务、清扫与 ZIP 均不读取，复核后可手动清理。
 - 旧 `data/events/<event_id>/...` 布局在启动时自动迁移（原图平铺改名、`published` → `.published`、`partial` → `.partial`）；`.event.json` 存在表示该活动迁移完成。
 
 旧布局兼容：只设置 `DATA_DIR` 时保持旧单目录布局（数据库与上传同目录、不迁移）。新布局启动时，若 `UPLOAD_DIR/afterglow.db` 存在而 `CONFIG_DIR/afterglow.db` 不存在，数据库（连同 `-wal`/`-shm`）会自动移入 `CONFIG_DIR` 并在日志打印两个路径；原文件留在原地。若两个数据库都存在，启动会拒绝并在错误中给出两个路径、两者都不覆盖。

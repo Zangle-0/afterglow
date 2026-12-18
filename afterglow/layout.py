@@ -35,6 +35,8 @@ MANIFEST_NAME = ".event.json"
 PUBLISHED_DIR = ".published"
 PARTIAL_DIR = ".partial"
 LEGACY_EVENTS_DIR = "events"
+LEGACY_PRESERVED_DIR = ".legacy"
+LEGACY_CLEANUP_JOURNAL = ".legacy-cleanup.json"
 UNNAMED_EVENT = "未命名活动"
 MAX_DIR_NAME = 60
 
@@ -336,6 +338,197 @@ def _copy_file_if_needed(src: Path, dst: Path) -> None:
         raise
 
 
+def _relative_inside(path: Path, root: Path) -> Path | None:
+    try:
+        return path.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+
+
+def _accounted_legacy_paths(
+    upload_dir: Path,
+    old_root: Path,
+    uploads: list[dict],
+    variant_rows: dict[int, list[dict]],
+) -> set[Path]:
+    accounted: set[Path] = set()
+    for upload in uploads:
+        for key in ("stored_path", "motion_path"):
+            value = upload.get(key)
+            if not value:
+                continue
+            rel = _relative_inside(upload_dir / str(value), old_root)
+            if rel is not None:
+                accounted.add(rel)
+    for variants in variant_rows.values():
+        for variant in variants:
+            rel = _relative_inside(upload_dir / str(variant["path"]), old_root)
+            if rel is not None:
+                accounted.add(rel)
+    return accounted
+
+
+def _unaccounted_legacy_files(
+    old_root: Path, accounted: set[Path]
+) -> list[Path]:
+    found: list[Path] = []
+    if not old_root.is_dir():
+        return found
+    for path in old_root.rglob("*"):
+        if not path.is_file() and not path.is_symlink():
+            continue
+        rel = path.relative_to(old_root)
+        if rel.parts and rel.parts[0] in ("published", "partial"):
+            continue
+        if rel in accounted:
+            continue
+        found.append(rel)
+    return sorted(found)
+
+
+def _preserve_unaccounted_legacy_files(
+    old_root: Path,
+    target_root: Path,
+    event_id: str,
+    accounted: set[Path],
+) -> list[Path]:
+    """Move unaccounted legacy files into <new event>/.legacy/<relative path>.
+
+    On a same-path collision, the existing `.legacy` copy wins: the source is
+    left untouched in the old directory (never overwritten or deleted) and is
+    still included in the warning path list.  The warning records only relative
+    paths, never file contents.
+    """
+    unaccounted = _unaccounted_legacy_files(old_root, accounted)
+    if not unaccounted:
+        return []
+    legacy_root = target_root / LEGACY_PRESERVED_DIR
+    handled: list[Path] = []
+    moved = 0
+    skipped = 0
+    for rel in unaccounted:
+        source = old_root / rel
+        destination = legacy_root / rel
+        if destination.exists():
+            skipped += 1
+            handled.append(rel)
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(source, destination)
+        except OSError:
+            shutil.move(str(source), str(destination))
+        moved += 1
+        handled.append(rel)
+    rel_list = ", ".join(rel.as_posix() for rel in handled)
+    log.warning(
+        "layout migration: event %s preserved %d unaccounted legacy file(s)"
+        " in .legacy (moved %d, skipped existing %d): %s",
+        event_id,
+        len(handled),
+        moved,
+        skipped,
+        rel_list,
+    )
+    return handled
+
+
+def _write_cleanup_journal(
+    target_root: Path, event_id: str, accounted: set[Path]
+) -> None:
+    payload = {
+        "event_id": event_id,
+        "accounted": sorted(rel.as_posix() for rel in accounted),
+    }
+    path = target_root / LEGACY_CLEANUP_JOURNAL
+    tmp = target_root / (LEGACY_CLEANUP_JOURNAL + f".tmp-{os.getpid()}")
+    try:
+        tmp.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _read_cleanup_journal(target_root: Path, event_id: str) -> set[Path] | None:
+    try:
+        data = json.loads(
+            (target_root / LEGACY_CLEANUP_JOURNAL).read_text(encoding="utf-8")
+        )
+        if not isinstance(data, dict) or data.get("event_id") != event_id:
+            return None
+        items = data.get("accounted")
+        if not isinstance(items, list):
+            return None
+        return {Path(str(item)) for item in items}
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _remove_cleanup_journal(target_root: Path) -> None:
+    try:
+        (target_root / LEGACY_CLEANUP_JOURNAL).unlink(missing_ok=True)
+    except OSError:
+        log.warning(
+            "layout migration: could not remove cleanup journal in %s",
+            target_root,
+        )
+
+
+def _cleanup_legacy_root(old_root: Path, accounted: set[Path]) -> bool:
+    """Remove only already-copied legacy files; never delete unaccounted ones.
+
+    Returns True only when the old event root itself is gone.  Empty
+    directories are pruned, but a non-empty root (for example a same-path
+    `.legacy` collision source) is left in place.
+    """
+    if not old_root.is_dir():
+        return True
+    removed_all = True
+    for path in sorted(
+        old_root.rglob("*"),
+        key=lambda item: len(item.parts),
+        reverse=True,
+    ):
+        try:
+            if path.is_symlink() or path.is_file():
+                rel = path.relative_to(old_root)
+                if rel in accounted or (
+                    rel.parts and rel.parts[0] in ("published", "partial")
+                ):
+                    path.unlink()
+            elif path.is_dir():
+                try:
+                    path.rmdir()
+                except OSError:
+                    pass
+        except OSError:
+            removed_all = False
+    if not removed_all:
+        return False
+    try:
+        old_root.rmdir()
+        return True
+    except OSError:
+        return False
+
+
+def _legacy_copied_files_remain(old_root: Path, accounted: set[Path]) -> bool:
+    if not old_root.is_dir():
+        return False
+    for path in old_root.rglob("*"):
+        if not path.is_file() and not path.is_symlink():
+            continue
+        rel = path.relative_to(old_root)
+        if rel in accounted or (
+            rel.parts and rel.parts[0] in ("published", "partial")
+        ):
+            return True
+    return False
+
+
 def _copy_tree_missing(src: Path, dst: Path) -> None:
     if not src.is_dir():
         return
@@ -367,7 +560,35 @@ def migrate_legacy_layout(db, upload_dir: Path) -> dict:
         if dir_name and has_new:
             # Finish cleanup if a previous run stopped after the DB commit.
             if old_root.exists() and old_root.is_dir():
-                shutil.rmtree(old_root, ignore_errors=True)
+                accounted = _read_cleanup_journal(target_root, event_id)
+                if accounted is None:
+                    accounted = set()
+                try:
+                    _preserve_unaccounted_legacy_files(
+                        old_root, target_root, event_id, accounted
+                    )
+                    cleaned = _cleanup_legacy_root(old_root, accounted)
+                    if cleaned or not _legacy_copied_files_remain(
+                        old_root, accounted
+                    ):
+                        _remove_cleanup_journal(target_root)
+                    if not cleaned:
+                        log.warning(
+                            "layout migration: event %s updated, but legacy"
+                            " directory retained at %s (unaccounted files)",
+                            event_id,
+                            old_root,
+                        )
+                except OSError:
+                    log.warning(
+                        "layout migration: event %s updated, but legacy"
+                        " directory cleanup left %s",
+                        event_id,
+                        old_root,
+                    )
+            else:
+                if target_root is not None:
+                    _remove_cleanup_journal(target_root)
             skipped += 1
             continue
         if not old_root.is_dir():
@@ -450,6 +671,13 @@ def migrate_legacy_layout(db, upload_dir: Path) -> dict:
                 old_root / "published", target_root / PUBLISHED_DIR
             )
             _copy_tree_missing(old_root / "partial", target_root / PARTIAL_DIR)
+            accounted = _accounted_legacy_paths(
+                upload_dir, old_root, uploads, variant_rows
+            )
+            # Journal the old accounted paths before the DB commit so an
+            # interruption between commit and cleanup can still distinguish
+            # copied files from unaccounted ones on restart.
+            _write_cleanup_journal(target_root, event_id, accounted)
             payload = {
                 "layout_version": LAYOUT_VERSION,
                 "event_id": event_id,
@@ -462,15 +690,40 @@ def migrate_legacy_layout(db, upload_dir: Path) -> dict:
             tmp = target_root / (
                 MANIFEST_NAME + f".tmp-{os.getpid()}"
             )
-            tmp.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            os.replace(tmp, manifest)
+            try:
+                tmp.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                os.replace(tmp, manifest)
+            finally:
+                tmp.unlink(missing_ok=True)
             db.migrate_event_layout(
                 event_id, dir_name, upload_updates, variant_updates
             )
-            shutil.rmtree(old_root, ignore_errors=True)
+            try:
+                _preserve_unaccounted_legacy_files(
+                    old_root, target_root, event_id, accounted
+                )
+                cleaned = _cleanup_legacy_root(old_root, accounted)
+                if cleaned or not _legacy_copied_files_remain(
+                    old_root, accounted
+                ):
+                    _remove_cleanup_journal(target_root)
+                if not cleaned:
+                    log.warning(
+                        "layout migration: event %s updated, but legacy"
+                        " directory retained at %s (unaccounted files)",
+                        event_id,
+                        old_root,
+                    )
+            except OSError:
+                log.warning(
+                    "layout migration: event %s updated, but legacy directory"
+                    " cleanup left %s",
+                    event_id,
+                    old_root,
+                )
             moved += 1
             log.info(
                 "layout migration: event %s -> %s (%d uploads, %d variants)",
