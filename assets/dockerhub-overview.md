@@ -24,6 +24,10 @@ You need Docker with the Compose plugin. Create a folder, save this as
 services:
   afterglow:
     image: docker.io/zangle/afterglow:latest
+    # Run as your own user so the bind-mounted folders stay writable.
+    # The default 1000 matches most single-user Linux installs; if
+    # `id -u` prints something else, set AFTERGLOW_UID/GID accordingly.
+    user: "${AFTERGLOW_UID:-1000}:${AFTERGLOW_GID:-1000}"
     restart: unless-stopped
     ports:
       - "8000:8000"
@@ -31,14 +35,17 @@ services:
       ADMIN_PASSWORD: "change-me-please"
       # Optional, set when reachable from the public internet:
       # PUBLIC_BASE_URL: "https://photos.example.com"
+      # Optional, your LAN address for on-site QR codes:
+      # LAN_BASE_URL: "http://192.168.1.10:8000"
     volumes:
       - ./config:/app/config
       - ./data:/app/data
 ```
 
-Then start it:
+Then create the two data folders and start it:
 
 ```bash
+mkdir -p config data
 docker compose up -d
 ```
 

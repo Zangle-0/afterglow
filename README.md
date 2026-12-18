@@ -17,7 +17,7 @@ on the gallery and big screen after metadata-safe processing.
 
 > *Afterglow — everyone's photos, one shared memory.*
 
-## Status: v0.10.0 — T6 real-device polish (two-dir storage, live photos, 1MB stall-aware uploads, large/cache, screen polish)
+## Status: v0.10.0 — first public release
 
 The chain runs end to end: **create event → show one origin-aware QR →
 resumable 1MB chunk upload → background processing → large/medium/thumb
