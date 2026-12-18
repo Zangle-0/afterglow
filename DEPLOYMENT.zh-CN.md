@@ -196,5 +196,5 @@ docker compose -f docker-compose.hub.yml up -d
 ## 部署验证
 
 - **多阶段 Docker 镜像**：T5 v0.9.0 镜像在 NAS Docker 主机上以 `docker buildx build --platform linux/amd64 --load` 构建；注入的 OCI 标签（`version=0.9.0`、标题、许可证、源码）已核查，镜像在隔离容器中以回环端口启动，`/healthz` 返回 `{"status":"ok","ffmpeg":true,"libx264":true}`。同一 Dockerfile 的多阶段 Node + Python/ffmpeg 构建在该主机 T3/T4 部署期间也通过了 Compose 健康检查与局域网上传冒烟；发布流水线重建同一 Dockerfile。T6 把 Compose 卷/环境改为双目录布局并更新应用代码；v0.10.0 镜像的 NAS 滚动验证记录在 T6 复验/部署中。
-- **arm64**：v0.10.0 的 Docker Hub 镜像以双架构清单发布（linux/amd64 + linux/arm64）；arm64 镜像已构建并推送、清单经核验，amd64 镜像已匿名拉取起容器冒烟通过。arm64 容器运行验证（真机或模拟）仍待补；GitHub Actions 发布流水线以 `docker/setup-qemu-action` + `docker/build-push-action` 重建同一双架构清单。
+- **arm64**：v0.10.0 的 Docker Hub 镜像以双架构清单发布（linux/amd64 + linux/arm64）；arm64 镜像已构建并推送、清单经核验，amd64 镜像已匿名拉取起容器冒烟通过。arm64 镜像尚未在真实 ARM 硬件上运行验证（我们没有可测的 ARM 设备）；若你在树莓派等 ARM 设备上运行追忆，欢迎到 GitHub issues 反馈。GitHub Actions 发布流水线以 `docker/setup-qemu-action` + `docker/build-push-action` 重建同一双架构清单。
 - 开发主机没有 Docker daemon，因此本地验证覆盖 Python 测试套件、Vite 构建/静态一致性、快速开始的环境/命令、备份/恢复演练与隐私守卫。

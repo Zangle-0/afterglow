@@ -319,7 +319,10 @@ restore steps above. Always keep the backup made before upgrading.
 - **arm64**: the v0.10.0 Docker Hub image is published as a multi-arch
   manifest (linux/amd64 + linux/arm64); the arm64 image was built and
   pushed and its manifest inspected, and the amd64 image passed an
-  anonymous pull + container smoke test. Running the arm64 image
+  anonymous pull + container smoke test. The arm64 image has not been
+  run on real ARM hardware yet (we have none to test on); if you run
+  Afterglow on a Raspberry Pi or another ARM board, feedback via
+  GitHub issues is very welcome. Running the arm64 image
   (device or emulation) is still a pending verification item. The
   GitHub Actions release workflow rebuilds the same multi-arch manifest
   with `docker/setup-qemu-action` + `docker/build-push-action`.
