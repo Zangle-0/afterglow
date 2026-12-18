@@ -9,6 +9,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Zangle-0/afterglow)](https://github.com/Zangle-0/afterglow/releases)
+[![Docker Pulls](https://img.shields.io/docker/pulls/zangle/afterglow)](https://hub.docker.com/r/zangle/afterglow)
+[![CI](https://github.com/Zangle-0/afterglow/actions/workflows/ci.yml/badge.svg)](https://github.com/Zangle-0/afterglow/actions/workflows/ci.yml)
+
 Self-hosted QR photo collection and live wall for gatherings: the host
 creates an event and shows a QR code, guests scan it and upload photos
 and videos from their own phones — no account, no app install. Photos
@@ -16,6 +21,11 @@ land on your own server, organized per event and per guest, and appear
 on the gallery and big screen after metadata-safe processing.
 
 > *Afterglow — everyone's photos, one shared memory.*
+
+> [!IMPORTANT]
+> Afterglow keeps your guests' photos on your own server — it is not a
+> backup. Keep your own copies; a backup script and restore steps are
+> in [DEPLOYMENT.md](DEPLOYMENT.md#backup-and-restore).
 
 ## Status: v0.10.0 — first public release
 
