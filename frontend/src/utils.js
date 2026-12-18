@@ -58,14 +58,14 @@ export function initials(name) {
 }
 
 const AVATAR_COLORS = [
-  "#c95f26",
-  "#7a6a3f",
-  "#a34a6b",
-  "#4f6d5a",
-  "#b07d2b",
-  "#8a5aa0",
-  "#3f6d8a",
-  "#8a6b42",
+  "var(--avatar-1)",
+  "var(--avatar-2)",
+  "var(--avatar-3)",
+  "var(--avatar-4)",
+  "var(--avatar-5)",
+  "var(--avatar-6)",
+  "var(--avatar-7)",
+  "var(--avatar-8)",
 ];
 
 export const FAILURE_CODE_KEYS = {

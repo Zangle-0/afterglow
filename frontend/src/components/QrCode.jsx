@@ -14,12 +14,16 @@ export default function QrCode({ value, size = 220, label, className = "" }) {
       setSrc("");
       return undefined;
     }
-    QRCode.toDataURL(value, {
+    const rootStyle = getComputedStyle(document.documentElement);
+    const dark = rootStyle.getPropertyValue("--qr-dark").trim();
+    const light = rootStyle.getPropertyValue("--qr-light").trim();
+    const options = {
       width: size,
       margin: 1,
       errorCorrectionLevel: "M",
-      color: { dark: "#2b1a0c", light: "#fbf6ea" },
-    })
+    };
+    if (dark && light) options.color = { dark, light };
+    QRCode.toDataURL(value, options)
       .then((dataUrl) => {
         if (!cancelled) setSrc(dataUrl);
       })
