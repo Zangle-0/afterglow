@@ -596,6 +596,15 @@ code {
   filter: saturate(0.92);
   transform: scale(1.02);
 }
+.hero-bg-prev { z-index: 0; }
+.hero-bg-current {
+  z-index: 1;
+  animation: heroCrossFade 0.9s ease both;
+}
+@keyframes heroCrossFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 
 .hero::after {
   content: "";
@@ -2991,6 +3000,9 @@ code {
   .screen-media.kb {
     animation: none !important;
     transform: none !important;
+  }
+  .hero-bg-current {
+    animation: none !important;
   }
 }
 

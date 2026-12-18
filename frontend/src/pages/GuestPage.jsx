@@ -83,7 +83,19 @@ export default function GuestPage({ eventId }) {
   const [pendingNew, setPendingNew] = useState([]);
   const [uploaderCounts, setUploaderCounts] = useState({});
   const [eventStats, setEventStats] = useState({ photos: 0, videos: 0, uploaders: 0 });
-  const [heroBgUrl, setHeroBgUrl] = useState(null);
+  const [heroCurrentUrl, setHeroCurrentUrl] = useState(null);
+  const [heroPreviousUrl, setHeroPreviousUrl] = useState(null);
+  const [heroInView, setHeroInView] = useState(true);
+  const [pageVisible, setPageVisible] = useState(
+    () => typeof document === "undefined" || document.visibilityState !== "hidden"
+  );
+  const [reducedMotion, setReducedMotion] = useState(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return false;
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  });
+  const heroRef = useRef(null);
+  const heroUrlsRef = useRef([]);
+  const heroCurrentRef = useRef(null);
   const [liveWarning, setLiveWarning] = useState(false);
   const [filterType, setFilterType] = useState("all");
   const [filterUploader, setFilterUploader] = useState("all");
@@ -157,17 +169,6 @@ export default function GuestPage({ eventId }) {
             counts[name] = (counts[name] || 0) + 1;
           }
           setUploaderCounts(counts);
-          const heroUpload =
-            sorted.find(
-              (item) => item.kind !== "video" && mediaFor(item, "medium")
-            ) ||
-            sorted.find((item) => mediaFor(item, "poster")) ||
-            null;
-          setHeroBgUrl(
-            heroUpload
-              ? mediaFor(heroUpload, "medium") || mediaFor(heroUpload, "poster")
-              : null
-          );
         } else {
           setUploaderCounts((previous) => {
             const next = { ...previous };
@@ -636,6 +637,121 @@ export default function GuestPage({ eventId }) {
     [gallery, filterType, onlyFeatured]
   );
 
+  const heroPhotos = useMemo(() => {
+    const merged = new Map();
+    for (const row of gallery) merged.set(row.id, row);
+    for (const row of pendingNew) {
+      if (!merged.has(row.id)) merged.set(row.id, row);
+    }
+    return [...merged.values()]
+      .filter((row) => row.kind !== "video")
+      .map((row) => ({
+        id: row.id,
+        featured: Boolean(row.featured),
+        url: mediaFor(row, "medium"),
+      }))
+      .filter((row) => Boolean(row.url))
+      .sort(
+        (a, b) => Number(b.featured) - Number(a.featured) || b.id - a.id
+      );
+  }, [gallery, pendingNew]);
+
+  const heroUrls = useMemo(
+    () => heroPhotos.map((photo) => photo.url),
+    [heroPhotos]
+  );
+
+  useEffect(() => {
+    heroUrlsRef.current = heroUrls;
+    if (!heroUrls.length) {
+      heroCurrentRef.current = null;
+      setHeroCurrentUrl(null);
+      setHeroPreviousUrl(null);
+      return;
+    }
+    const existing = heroCurrentRef.current;
+    if (!existing || !heroUrls.includes(existing)) {
+      heroCurrentRef.current = heroUrls[0];
+      setHeroCurrentUrl(heroUrls[0]);
+      setHeroPreviousUrl(null);
+    }
+  }, [heroUrls]);
+
+  useEffect(() => {
+    if (!heroCurrentUrl) return undefined;
+    const timer = setTimeout(() => setHeroPreviousUrl(null), 1000);
+    return () => clearTimeout(timer);
+  }, [heroCurrentUrl]);
+
+  useEffect(() => {
+    if (!heroRef.current || typeof IntersectionObserver === "undefined") {
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        setHeroInView(Boolean(entry && entry.isIntersecting));
+      },
+      { threshold: 0.02 }
+    );
+    observer.observe(heroRef.current);
+    return () => observer.disconnect();
+  }, [loadState, unlocked]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      setPageVisible(document.visibilityState !== "hidden");
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return undefined;
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (event) => setReducedMotion(event.matches);
+    if (media.addEventListener) media.addEventListener("change", onChange);
+    else if (media.addListener) media.addListener(onChange);
+    return () => {
+      if (media.removeEventListener) media.removeEventListener("change", onChange);
+      else if (media.removeListener) media.removeListener(onChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      !heroCurrentUrl ||
+      heroUrls.length <= 1 ||
+      !heroInView ||
+      !pageVisible ||
+      reducedMotion
+    ) {
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      const list = heroUrlsRef.current;
+      const current = heroCurrentRef.current;
+      if (list.length <= 1) return;
+      const index = list.indexOf(current);
+      const next = list[(index + 1) % list.length];
+      if (next === current) return;
+      setHeroPreviousUrl(current);
+      heroCurrentRef.current = next;
+      setHeroCurrentUrl(next);
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [heroCurrentUrl, heroUrls.length, heroInView, pageVisible, reducedMotion]);
+
+  useEffect(() => {
+    if (!heroCurrentUrl || heroUrls.length <= 1) return;
+    const index = heroUrls.indexOf(heroCurrentUrl);
+    const next = heroUrls[(index + 1) % heroUrls.length];
+    if (!next || next === heroCurrentUrl) return;
+    const image = new Image();
+    image.src = next;
+  }, [heroCurrentUrl, heroUrls]);
+
   const timeline = useMemo(() => {
     const uploadItems = filtered.map((upload, index) => ({
       kind: "upload",
@@ -808,13 +924,23 @@ export default function GuestPage({ eventId }) {
         </div>
       </header>
 
-      <header className={`hero ${heroBgUrl ? "" : "no-bg"}`}>
-        {heroBgUrl ? (
-          <div
-            className="hero-bg"
-            style={{ backgroundImage: `url("${heroBgUrl}")` }}
-            aria-hidden="true"
-          />
+      <header ref={heroRef} className={`hero ${heroCurrentUrl ? "" : "no-bg"}`}>
+        {heroCurrentUrl ? (
+          <>
+            {heroPreviousUrl && heroPreviousUrl !== heroCurrentUrl ? (
+              <div
+                className="hero-bg hero-bg-prev"
+                style={{ backgroundImage: `url("${heroPreviousUrl}")` }}
+                aria-hidden="true"
+              />
+            ) : null}
+            <div
+              key={heroCurrentUrl}
+              className="hero-bg hero-bg-current"
+              style={{ backgroundImage: `url("${heroCurrentUrl}")` }}
+              aria-hidden="true"
+            />
+          </>
         ) : (
           <div className="hero-watermark" aria-hidden="true">
             <span>追忆</span>
