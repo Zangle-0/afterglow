@@ -29,19 +29,25 @@ def _container_motion_jpeg(
     video: bytes,
     *,
     element: bool = False,
+    mime_first: bool = False,
     padding: int = 0,
     gainmap: bytes = b"G" * 4096,
 ) -> bytes:
     base = _jpeg_with_metadata(size=(240, 160), orientation=1)
     if element:
-        item = (
-            "<rdf:li rdf:parseType=\"Resource\">"
-            "<Item:Semantic>MotionPhoto</Item:Semantic>"
-            "<Item:Mime>video/mp4</Item:Mime>"
-            f"<Item:Length>{len(video)}</Item:Length>"
-            f"<Item:Padding>{padding}</Item:Padding>"
-            "</rdf:li>"
-        )
+        if mime_first:
+            order = ("Mime", "Semantic", "Length", "Padding")
+        else:
+            order = ("Semantic", "Mime", "Length", "Padding")
+        values = {
+            "Mime": "video/mp4",
+            "Semantic": "MotionPhoto",
+            "Length": str(len(video)),
+            "Padding": str(padding),
+        }
+        item = "<rdf:li rdf:parseType=\"Resource\">" + "".join(
+            f"<Item:{name}>{values[name]}</Item:{name}>" for name in order
+        ) + "</rdf:li>"
         gain = (
             "<rdf:li rdf:parseType=\"Resource\">"
             "<Item:Semantic>GainMap</Item:Semantic>"
@@ -102,6 +108,27 @@ def test_d1_extract_container_element_and_attribute_samples(tmp_path):
     assert pipeline.detect_android_motion_header(attr_path) is True
     assert pipeline.detect_android_motion_header(elem_path) is True
     assert pipeline.detect_android_motion_header(plain_path) is False
+
+
+def test_d1_container_element_mime_first_with_gainmap(tmp_path):
+    video = _make_mp4(tmp_path / "motion-mime-first.mp4")
+    padding = 5
+    sample = _container_motion_jpeg(
+        video, element=True, mime_first=True, padding=padding
+    )
+    extracted = pipeline.extract_android_motion(sample)
+    assert extracted == video
+    tail_start = len(sample) - padding - len(video)
+    tail = sample[tail_start : tail_start + len(video)]
+    assert extracted == tail
+    xmp = pipeline.meta.extract_jpeg_xmp(sample)
+    assert pipeline._container_motion_tail(xmp) == (len(video), padding)
+    path = tmp_path / "mime-first.jpg"
+    path.write_bytes(sample)
+    assert pipeline.detect_android_motion_header(path) is True
+    # GainMap entry is ignored; removing only the MotionPhoto block fails.
+    no_motion = sample.replace(b"<Item:Semantic>MotionPhoto</Item:Semantic>", b"")
+    assert pipeline.extract_android_motion(no_motion) is None
 
 
 def test_d1_container_rejects_wrong_mime_and_bad_bounds(tmp_path):

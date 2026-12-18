@@ -507,57 +507,45 @@ def _item_field(attrs: str, body: str | None, name: str) -> str | None:
 
 
 def _container_motion_tail(xmp: bytes | None) -> tuple[int, int] | None:
-    """Return (length, padding) for the MotionPhoto video/mp4 item."""
+    """Return (length, padding) for the MotionPhoto video/mp4 item.
+
+    Each rdf:li / Item element is treated as one block; fields may appear in
+    any order as attributes or child elements inside that block.
+    """
     if not xmp:
         return None
     text = xmp.decode("utf-8", "ignore")
     if not _motion_flag(text):
         return None
-    item_re = re.compile(
-        r"<(?P<tag>(?:[A-Za-z_][\w.-]*:)?Item)\b(?P<attrs>[^>]*?)"
-        r"(?:/>|>(?P<body>.*?)</(?P=tag)\s*>)",
-        re.S,
+    block_patterns = (
+        re.compile(
+            r"<(?P<tag>(?:[A-Za-z_][\w.-]*:)?li)\b(?P<attrs>[^>]*?)"
+            r"(?:/>|>(?P<body>.*?)</(?P=tag)\s*>)",
+            re.S,
+        ),
+        re.compile(
+            r"<(?P<tag>(?:[A-Za-z_][\w.-]*:)?Item)\b(?P<attrs>[^>]*?)"
+            r"(?:/>|>(?P<body>.*?)</(?P=tag)\s*>)",
+            re.S,
+        ),
     )
-    for match in item_re.finditer(text):
-        attrs = match.group("attrs") or ""
-        body = match.group("body")
-        semantic = _item_field(attrs, body, "Semantic")
-        mime = _item_field(attrs, body, "Mime")
-        if semantic != "MotionPhoto" or mime != "video/mp4":
-            continue
-        length_raw = _item_field(attrs, body, "Length")
-        if not length_raw or not length_raw.isdigit():
-            continue
-        padding_raw = _item_field(attrs, body, "Padding") or "0"
-        if not padding_raw.isdigit():
-            continue
-        return int(length_raw), int(padding_raw)
-    # Element-only XMP may serialize Semantic/Mime/Length/Padding as sibling
-    # child elements without an enclosing Item element.
-    sem_re = re.compile(
-        r"<(?:[A-Za-z_][\w.-]*:)?Semantic\b[^>]*>\s*([^<]+?)\s*</"
-        r"(?:[A-Za-z_][\w.-]*:)?Semantic\s*>",
-        re.S,
-    )
-    semantic_matches = list(sem_re.finditer(text))
-    for index, match in enumerate(semantic_matches):
-        if match.group(1).strip() != "MotionPhoto":
-            continue
-        end = (
-            semantic_matches[index + 1].start()
-            if index + 1 < len(semantic_matches)
-            else min(len(text), match.end() + 4096)
-        )
-        block = text[match.end() : end]
-        mime = _xml_child(block, "Mime")
-        length_raw = _xml_child(block, "Length")
-        padding_raw = _xml_child(block, "Padding") or "0"
-        if (
-            mime == "video/mp4"
-            and length_raw
-            and length_raw.isdigit()
-            and padding_raw.isdigit()
-        ):
+    for block_re in block_patterns:
+        for match in block_re.finditer(text):
+            attrs = match.group("attrs") or ""
+            body = match.group("body")
+            semantic = _item_field(attrs, body, "Semantic")
+            mime = _item_field(attrs, body, "Mime")
+            if semantic != "MotionPhoto" or mime != "video/mp4":
+                continue
+            length_raw = _item_field(attrs, body, "Length")
+            padding_raw = _item_field(attrs, body, "Padding")
+            if (
+                not length_raw
+                or not padding_raw
+                or not length_raw.isdigit()
+                or not padding_raw.isdigit()
+            ):
+                continue
             return int(length_raw), int(padding_raw)
     return None
 
