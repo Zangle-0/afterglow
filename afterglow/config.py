@@ -13,8 +13,13 @@ KEY=VALUE file; process environment variables take precedence over it.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from pathlib import Path
+
+
+class ConfigurationError(ValueError):
+    """Invalid runtime configuration value (startup should fail clearly)."""
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -73,6 +78,23 @@ class Settings:
         self.db_path: Path = self.config_dir / "afterglow.db"
         self.public_base_url: str = env("PUBLIC_BASE_URL").rstrip("/")
         self.lan_base_url: str = env("LAN_BASE_URL").rstrip("/")
+        trusted_raw = env("TRUSTED_PROXY_CIDRS")
+        trusted_networks = []
+        if trusted_raw:
+            for token in trusted_raw.split(","):
+                part = token.strip()
+                if not part:
+                    continue
+                try:
+                    trusted_networks.append(
+                        ipaddress.ip_network(part, strict=False)
+                    )
+                except ValueError:
+                    raise ConfigurationError(
+                        f"Invalid TRUSTED_PROXY_CIDRS value {trusted_raw!r}: "
+                        f"{part!r} is not a valid CIDR"
+                    ) from None
+        self.trusted_proxy_cidrs: tuple = tuple(trusted_networks)
         self.port: int = int(env("PORT", "8000") or "8000")
         max_mb_raw = env("MAX_UPLOAD_MB", "25") or "25"
         try:

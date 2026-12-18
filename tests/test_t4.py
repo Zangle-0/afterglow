@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 import json
 import os
 import sqlite3
@@ -296,6 +297,7 @@ def test_guest_messages_pagination_since_and_locked_404(env):
 
 def test_message_rate_limit_and_xff_buckets(env):
     client, settings = env
+    settings.trusted_proxy_cidrs = (ipaddress.ip_network("198.51.100.0/24"),)
     shared_app = create_app(settings)
     admin = TestClient(shared_app, client=("198.51.100.40", 5000))
     api_login(admin)

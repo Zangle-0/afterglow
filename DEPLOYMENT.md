@@ -48,15 +48,19 @@ server {
 ```
 
 **`X-Forwarded-For` and rate limiting:** the app's per-IP limits
-(admin login 5/min, guest unlock 10/min, guest messages 10/min) use the
-first comma-separated `X-Forwarded-For` hop when it is a valid IP,
-otherwise the TCP peer address. That is only trustworthy when the proxy
-overwrites/passes the header and the application port is **not**
-directly reachable from the public internet. Keep port 8000 closed at
-the firewall (or bind it to loopback / let the proxy be the only public
-entry). If another CDN/proxy sits in front of Nginx, configure trusted
-real-IP handling so the first hop is the true client. The app itself
-does not terminate TLS; HTTPS is terminated by the proxy.
+(admin login 5/min, guest unlock 10/min, guest messages 10/min) only
+trust the first comma-separated `X-Forwarded-For` hop when the TCP peer
+address is inside `TRUSTED_PROXY_CIDRS` (comma-separated CIDR list,
+empty by default = never trust forwarding headers). Set it to your
+reverse proxy's address/network, for example `TRUSTED_PROXY_CIDRS=127.0.0.1/32`
+when a Lucky (or other) proxy runs on the same host (use the actual
+proxy IP/CIDR in your topology). The proxy must overwrite
+`X-Forwarded-For` with the client address instead of appending a
+client-supplied header; direct LAN deployments should leave the
+variable empty. Keep port 8000 closed to untrusted networks. If another
+CDN/proxy sits in front of Nginx, configure trusted real-IP handling so
+the first hop is the true client. The app itself does not terminate TLS;
+HTTPS is terminated by the proxy.
 
 ## Backup and restore
 
@@ -273,6 +277,7 @@ restore steps above. Always keep the backup made before upgrading.
 | `ADMIN_PASSWORD` | yes | Host admin password (single shared secret; generate random). |
 | `LAN_BASE_URL` | no | LAN base URL for the on-site QR (no trailing slash). Falls back to the request Host. |
 | `PUBLIC_BASE_URL` | no | Public HTTPS base URL; when the current origin's host matches it, the QR code is labelled 公网, otherwise 局域网. |
+| `TRUSTED_PROXY_CIDRS` | no | Comma-separated CIDRs whose TCP peer may supply `X-Forwarded-For` for rate limiting (empty = never trust; e.g. `127.0.0.1/32` for a same-host Lucky proxy). |
 | `PORT` | no | Host listen port in Compose (default `8000`). |
 | `MAX_UPLOAD_MB` | no | Per-photo upload limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video upload limit in MB (default `500`); duration is uncapped. |
@@ -291,6 +296,7 @@ restore steps above. Always keep the backup made before upgrading.
 | `ADMIN_PASSWORD` | yes | Host admin password (single shared secret; generate random). |
 | `LAN_BASE_URL` | no | LAN base URL for the on-site QR (no trailing slash). Falls back to the request Host. |
 | `PUBLIC_BASE_URL` | no | Public HTTPS base URL; when the current origin's host matches it, the QR code is labelled 公网, otherwise 局域网. |
+| `TRUSTED_PROXY_CIDRS` | no | Comma-separated CIDRs whose TCP peer may supply `X-Forwarded-For` for rate limiting (empty = never trust; e.g. `127.0.0.1/32` for a same-host Lucky proxy). |
 | `PORT` | no | Host listen port in Compose (default `8000`). |
 | `MAX_UPLOAD_MB` | no | Per-photo upload limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video upload limit in MB (default `500`); duration is uncapped. |

@@ -138,6 +138,7 @@ backup/restore and upgrades: see [DEPLOYMENT.md](DEPLOYMENT.md).
 | `ADMIN_PASSWORD` | yes | Host admin password (generate random). |
 | `LAN_BASE_URL` | no | LAN base URL for the on-site QR. |
 | `PUBLIC_BASE_URL` | no | Public HTTPS base URL; QR is labelled 公网 when the current origin matches it. |
+| `TRUSTED_PROXY_CIDRS` | no | Comma-separated CIDRs trusted to send `X-Forwarded-For` for rate limiting (empty = never trust; e.g. `127.0.0.1/32` for a same-host Lucky proxy). |
 | `PORT` | no | Host listen port in Compose (default `8000`). |
 | `MAX_UPLOAD_MB` | no | Per-photo limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video limit in MB (default `500`). |
@@ -168,7 +169,7 @@ pytest -q
 
 `afterglow/static/` is tracked; rebuild and commit it after frontend
 changes (CI enforces this). API contract: `docs/` in the working tree
-(v1.4).
+(v1.6).
 
 ## License
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import sqlite3
@@ -1309,6 +1310,7 @@ def test_rate_limits_for_login_and_unlock(env):
 
 def test_rate_limit_uses_x_forwarded_for_first_hop(env):
     client, settings = env
+    settings.trusted_proxy_cidrs = (ipaddress.ip_network("198.51.100.0/24"),)
     shared_app = create_app(settings)
     admin = TestClient(shared_app, client=("198.51.100.10", 5555))
     login = admin.post(

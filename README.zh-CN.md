@@ -107,6 +107,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 | `ADMIN_PASSWORD` | 是 | 主持人后台口令（请随机生成）。 |
 | `LAN_BASE_URL` | 否 | 现场二维码指向的局域网地址。 |
 | `PUBLIC_BASE_URL` | 否 | 公网 HTTPS 地址；当前访问域名与它一致时二维码标「公网」。 |
+| `TRUSTED_PROXY_CIDRS` | 否 | 可信反代的 CIDR 列表（逗号分隔）；空＝永不信任 `X-Forwarded-For`；同机 Lucky 反代可填 `127.0.0.1/32`。 |
 | `PORT` | 否 | Compose 宿主监听端口（默认 `8000`）。 |
 | `MAX_UPLOAD_MB` | 否 | 单张照片上限 MB（默认 `25`）。 |
 | `MAX_VIDEO_MB` | 否 | 单个视频上限 MB（默认 `500`）。 |
@@ -134,7 +135,7 @@ pip install -e ".[test]"
 pytest -q
 ```
 
-`afterglow/static/` 已入仓跟踪，前端改动后须重建并提交（CI 会校验）。接口契约见工作区 `docs/`（v1.4）。
+`afterglow/static/` 已入仓跟踪，前端改动后须重建并提交（CI 会校验）。接口契约见工作区 `docs/`（v1.6）。
 
 ## 许可证
 

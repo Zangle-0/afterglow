@@ -367,14 +367,22 @@ def register_api_routes(
 
     def client_ip(request: Request) -> str:
         peer = request.client.host if request.client else "unknown"
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            first = forwarded.split(",", 1)[0].strip()
-            if first:
-                try:
-                    return str(ipaddress.ip_address(first))
-                except ValueError:
-                    pass
+        if settings.trusted_proxy_cidrs:
+            try:
+                peer_ip = ipaddress.ip_address(peer)
+            except ValueError:
+                peer_ip = None
+            if peer_ip is not None and any(
+                peer_ip in network for network in settings.trusted_proxy_cidrs
+            ):
+                forwarded = request.headers.get("x-forwarded-for")
+                if forwarded:
+                    first = forwarded.split(",", 1)[0].strip()
+                    if first:
+                        try:
+                            return str(ipaddress.ip_address(first))
+                        except ValueError:
+                            pass
         return peer
 
     def rate_limit_error():
