@@ -284,6 +284,8 @@ restore steps above. Always keep the backup made before upgrading.
 | `TRUSTED_PROXY_CIDRS` | no | Comma-separated CIDRs whose TCP peer may supply `X-Forwarded-For` for rate limiting (empty = never trust; e.g. `127.0.0.1/32` for a same-host Lucky proxy). |
 | `ADMIN_SESSION_DAYS` | no | Lifetime of admin and guest-event cookies in days (default `30`). |
 | `COOKIE_SECURE` | no | `auto` (default: Secure when `PUBLIC_BASE_URL` is HTTPS), `true`, or `false` for admin and event cookies. |
+| `MAX_OPEN_SESSIONS_PER_EVENT` | no | Maximum simultaneous unfinished upload sessions per event (default `32`). |
+| `MAX_INFLIGHT_MB_PER_EVENT` | no | Maximum declared in-flight upload size per event in MB (default `2048`). |
 | `PORT` | no | Host listen port in Compose (default `8000`). |
 | `MAX_UPLOAD_MB` | no | Per-photo upload limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video upload limit in MB (default `500`); duration is uncapped. |
@@ -305,6 +307,8 @@ restore steps above. Always keep the backup made before upgrading.
 | `TRUSTED_PROXY_CIDRS` | no | Comma-separated CIDRs whose TCP peer may supply `X-Forwarded-For` for rate limiting (empty = never trust; e.g. `127.0.0.1/32` for a same-host Lucky proxy). |
 | `ADMIN_SESSION_DAYS` | no | Lifetime of admin and guest-event cookies in days (default `30`). |
 | `COOKIE_SECURE` | no | `auto` (default: Secure when `PUBLIC_BASE_URL` is HTTPS), `true`, or `false` for admin and event cookies. |
+| `MAX_OPEN_SESSIONS_PER_EVENT` | no | Maximum simultaneous unfinished upload sessions per event (default `32`). |
+| `MAX_INFLIGHT_MB_PER_EVENT` | no | Maximum declared in-flight upload size per event in MB (default `2048`). |
 | `PORT` | no | Host listen port in Compose (default `8000`). |
 | `MAX_UPLOAD_MB` | no | Per-photo upload limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video upload limit in MB (default `500`); duration is uncapped. |

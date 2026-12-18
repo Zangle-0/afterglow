@@ -187,6 +187,8 @@ docker compose -f docker-compose.hub.yml up -d
 | `TRUSTED_PROXY_CIDRS` | 否 | 可信反代的 CIDR 列表（逗号分隔）；仅来自这些对端的 `X-Forwarded-For` 用于限速，空＝永不信任；同机 Lucky 反代可填 `127.0.0.1/32`。 |
 | `ADMIN_SESSION_DAYS` | 否 | 主持人与活动 Cookie 有效期天数（默认 `30`）。 |
 | `COOKIE_SECURE` | 否 | `auto`（默认：`PUBLIC_BASE_URL` 为 https 时加 Secure）、`true` 或 `false`，两类 Cookie 同规则。 |
+| `MAX_OPEN_SESSIONS_PER_EVENT` | 否 | 每活动未完成上传会话数上限（默认 `32`）。 |
+| `MAX_INFLIGHT_MB_PER_EVENT` | 否 | 每活动在途声明总量上限 MB（默认 `2048`）。 |
 | `PORT` | 否 | Compose 中的主机监听端口（默认 `8000`）。 |
 | `MAX_UPLOAD_MB` | 否 | 单张照片上传上限（MB，默认 `25`）。 |
 | `MAX_VIDEO_MB` | 否 | 单个视频上传上限（MB，默认 `500`）；时长不限。 |

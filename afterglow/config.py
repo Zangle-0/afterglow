@@ -121,6 +121,20 @@ class Settings:
         except ValueError:
             max_video_mb = 500.0
         self.max_video_bytes: int = int(max_video_mb * 1024 * 1024)
+        open_sessions_raw = (
+            env("MAX_OPEN_SESSIONS_PER_EVENT", "32") or "32"
+        )
+        try:
+            self.max_open_sessions_per_event: int = int(open_sessions_raw)
+        except ValueError:
+            self.max_open_sessions_per_event = 32
+        inflight_mb_raw = env("MAX_INFLIGHT_MB_PER_EVENT", "2048") or "2048"
+        try:
+            self.max_inflight_bytes: int = int(
+                float(inflight_mb_raw) * 1024 * 1024
+            )
+        except ValueError:
+            self.max_inflight_bytes = 2048 * 1024 * 1024
 
     @property
     def data_dir(self) -> Path:

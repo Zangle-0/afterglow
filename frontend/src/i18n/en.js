@@ -38,6 +38,7 @@ export default {
   "errors.network_error": "Connection failed. Check your network and try again.",
   "errors.admin_unconfigured": "Host password (ADMIN_PASSWORD) is not configured.",
   "errors.chunks_missing": "Upload chunks are incomplete. Please try again.",
+  "errors.too_many_uploads": "Too many unfinished uploads. Please try again later.",
   "failure.image_decode_failed": "Image decode failed",
   "failure.image_processing_failed": "Image processing failed",
   "failure.video_transcode_failed": "Video transcoding failed",

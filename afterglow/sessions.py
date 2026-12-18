@@ -139,12 +139,16 @@ def abort_event_sessions(db: Database, data_dir: Path, event_id: str) -> int:
 
 
 def sweep_expired_sessions(
-    db: Database, data_dir: Path, now: datetime | None = None
+    db: Database,
+    data_dir: Path,
+    now: datetime | None = None,
+    *,
+    event_id: str | None = None,
 ) -> dict:
     """Expire timed-out open sessions and remove orphan partial dirs."""
     current = now or utc_now()
     expired_ids: list[str] = []
-    for session in db.list_sessions(state=SESSION_OPEN):
+    for session in db.list_sessions(state=SESSION_OPEN, event_id=event_id):
         if session_expired(session, current):
             db.set_session_state(session["id"], SESSION_EXPIRED)
             cleanup_partial(data_dir, session["event_id"], session["id"])
@@ -154,19 +158,24 @@ def sweep_expired_sessions(
     # (for example leftovers after a crash between assemble and cleanup).
     open_ids = {s["id"] for s in db.list_sessions(state=SESSION_OPEN)}
     events_root = data_dir / "events"
-    if events_root.is_dir():
-        for event_dir in events_root.iterdir():
-            partial_root = event_dir / "partial"
-            if not partial_root.is_dir():
-                continue
-            for session_dir in list(partial_root.iterdir()):
-                if session_dir.is_dir() and session_dir.name not in open_ids:
-                    shutil.rmtree(session_dir, ignore_errors=True)
-            try:
-                if not any(partial_root.iterdir()):
-                    partial_root.rmdir()
-            except OSError:
-                pass
+    if event_id is not None:
+        candidate_dirs = (
+            [events_root / event_id] if events_root.is_dir() else []
+        )
+    else:
+        candidate_dirs = list(events_root.iterdir()) if events_root.is_dir() else []
+    for event_dir in candidate_dirs:
+        partial_root = event_dir / "partial"
+        if not partial_root.is_dir():
+            continue
+        for session_dir in list(partial_root.iterdir()):
+            if session_dir.is_dir() and session_dir.name not in open_ids:
+                shutil.rmtree(session_dir, ignore_errors=True)
+        try:
+            if not any(partial_root.iterdir()):
+                partial_root.rmdir()
+        except OSError:
+            pass
     return {"expired": len(expired_ids), "session_ids": expired_ids}
 
 

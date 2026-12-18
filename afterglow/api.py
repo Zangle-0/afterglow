@@ -1174,17 +1174,40 @@ def register_api_routes(
             or total_size < 0
         ):
             return api_error(400, "invalid_request", "Invalid request body.")
-        if total_size > settings.max_video_bytes:
+        clean_filename = filename.strip()
+        declares_video = _looks_like_video(clean_filename)
+        declared_limit = (
+            settings.max_video_bytes if declares_video else settings.max_upload_bytes
+        )
+        if total_size > declared_limit:
             return api_error(
                 413,
                 "file_too_large",
-                f"File is larger than the {settings.max_video_bytes // (1024 * 1024)} MB limit.",
+                f"File is larger than the {declared_limit // (1024 * 1024)} MB limit.",
             )
-        clean_filename = filename.strip()
-        if (
-            _looks_like_video(clean_filename)
-            and video_module.missing_media_tools()
-        ):
+        # Expire old sessions first so they do not hold quota.
+        sessions.sweep_expired_sessions(
+            db, settings.upload_dir, event_id=event_id
+        )
+        open_sessions = [
+            row
+            for row in db.list_sessions(event_id=event_id, state=SESSION_OPEN)
+            if not sessions.session_expired(row)
+        ]
+        if len(open_sessions) >= settings.max_open_sessions_per_event:
+            return api_error(
+                429,
+                "too_many_uploads",
+                "Too many unfinished uploads for this event. Try again later.",
+            )
+        inflight_total = sum(int(row["total_size"]) for row in open_sessions)
+        if inflight_total + total_size > settings.max_inflight_bytes:
+            return api_error(
+                429,
+                "too_many_uploads",
+                "Too much upload data in flight for this event. Try again later.",
+            )
+        if declares_video and video_module.missing_media_tools():
             return api_error(
                 503,
                 "ffmpeg_unavailable",

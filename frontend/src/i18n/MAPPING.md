@@ -1,6 +1,6 @@
 # T7/F-1 i18n 抽键对照表
 
-共 375 条键（`zh-CN.js` 与 `en.js` 键集一致）；位置为首次引用文件与行号。
+共 376 条键（`zh-CN.js` 与 `en.js` 键集一致）；位置为首次引用文件与行号。
 
 | 键 | 中文 | 英文 | 文件位置 |
 |---|---|---|---|
@@ -351,23 +351,24 @@
 | `upload.notice.retriesExhausted` | 连接中断，已自动重试多次，上传未完成 | Connection lost after several retries. Upload not completed | `upload.js:241` |
 | `upload.notice.retryChunk` | 连接中断，已自动重试分片 {index}（第 {attempt}/{max} 次）… | Connection lost. Retrying chunk {index} ({attempt}/{max})… | `upload.js:214` |
 | `upload.notice.stalled` | 连接中断，正在自动重试 | Connection lost. Retrying automatically | `upload.js:106` |
-| `errors.admin_unconfigured` | 未配置主持人密码（ADMIN_PASSWORD） | Host password (ADMIN_PASSWORD) is not configured. | `utils.js:208` |
+| `errors.admin_unconfigured` | 未配置主持人密码（ADMIN_PASSWORD） | Host password (ADMIN_PASSWORD) is not configured. | `utils.js:209` |
 | `errors.chunks_missing` | 上传分片不完整，请重试 | Upload chunks are incomplete. Please try again. | `utils.js:201` |
 | `errors.empty_file` | 文件是空的 | This file is empty. | `utils.js:199` |
 | `errors.event_closed` | 活动已结束，当前不可上传或发留言 | This event is closed for uploads and messages. | `utils.js:195` |
-| `errors.ffmpeg_unavailable` | 服务器视频处理组件不可用，暂时无法上传视频 | Video processing is unavailable on the server. Video uploads are temporarily disabled. | `utils.js:202` |
+| `errors.ffmpeg_unavailable` | 服务器视频处理组件不可用，暂时无法上传视频 | Video processing is unavailable on the server. Video uploads are temporarily disabled. | `utils.js:203` |
 | `errors.file_too_large` | 文件超过大小上限 | This file exceeds the size limit. | `utils.js:197` |
-| `errors.generic` | 操作失败，请重试 | Something went wrong. Please try again. | `utils.js:215` |
-| `errors.invalid_name` | 请填写活动名称 | Enter an event name. | `utils.js:204` |
+| `errors.generic` | 操作失败，请重试 | Something went wrong. Please try again. | `utils.js:216` |
+| `errors.invalid_name` | 请填写活动名称 | Enter an event name. | `utils.js:205` |
 | `errors.invalid_passcode` | 活动口令不正确，请重试 | Incorrect event passcode. Please try again. | `utils.js:191` |
-| `errors.invalid_state` | 当前状态无法执行此操作 | This action is not available in the current state. | `utils.js:205` |
-| `errors.network_error` | 网络连接失败，请检查网络后重试 | Connection failed. Check your network and try again. | `utils.js:207` |
-| `errors.not_found` | 内容不存在或无权访问 | This content does not exist or you don't have access. | `utils.js:206` |
+| `errors.invalid_state` | 当前状态无法执行此操作 | This action is not available in the current state. | `utils.js:206` |
+| `errors.network_error` | 网络连接失败，请检查网络后重试 | Connection failed. Check your network and try again. | `utils.js:208` |
+| `errors.not_found` | 内容不存在或无权访问 | This content does not exist or you don't have access. | `utils.js:207` |
 | `errors.passcode_required` | 该活动需要口令，请先解锁 | This event requires a passcode. Please unlock it first. | `utils.js:193` |
 | `errors.rate_limited` | 尝试过于频繁，请稍后再试 | Too many attempts. Please wait and try again. | `utils.js:196` |
-| `errors.request_failed` | 请求失败，请重试 | Request failed. Please try again. | `utils.js:209` |
+| `errors.request_failed` | 请求失败，请重试 | Request failed. Please try again. | `utils.js:210` |
 | `errors.session_closed` | 上传会话已过期，请重新上传 | The upload session expired. Please upload again. | `utils.js:200` |
-| `errors.storage_unavailable` | 服务器存储暂时不可用，请稍后重试 | Server storage is temporarily unavailable. Please try again. | `utils.js:203` |
+| `errors.storage_unavailable` | 服务器存储暂时不可用，请稍后重试 | Server storage is temporarily unavailable. Please try again. | `utils.js:204` |
+| `errors.too_many_uploads` | 未完成的上传过多，请稍后再试 | Too many unfinished uploads. Please try again later. | `utils.js:202` |
 | `errors.unsupported_type` | 不支持的文件类型（仅支持 JPG / PNG / HEIC / MP4 / MOV） | Unsupported file type (JPG, PNG, HEIC, MP4 or MOV only). | `utils.js:198` |
 | `errors.uploads_closed` | 上传已截止 | Uploads are closed. | `utils.js:194` |
 | `failure.image_decode_failed` | 图片解码失败 | Image decode failed | `utils.js:72` |

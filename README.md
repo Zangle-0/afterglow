@@ -141,6 +141,8 @@ backup/restore and upgrades: see [DEPLOYMENT.md](DEPLOYMENT.md).
 | `TRUSTED_PROXY_CIDRS` | no | Comma-separated CIDRs trusted to send `X-Forwarded-For` for rate limiting (empty = never trust; e.g. `127.0.0.1/32` for a same-host Lucky proxy). |
 | `ADMIN_SESSION_DAYS` | no | Admin and guest-event cookie lifetime in days (default `30`); v2 signed cookies expire automatically. |
 | `COOKIE_SECURE` | no | `auto` (default: Secure when `PUBLIC_BASE_URL` is HTTPS), `true`, or `false` for admin and event cookies. |
+| `MAX_OPEN_SESSIONS_PER_EVENT` | no | Maximum simultaneous unfinished upload sessions per event (default `32`); overflow returns 429 `too_many_uploads`. |
+| `MAX_INFLIGHT_MB_PER_EVENT` | no | Maximum declared size sum of unfinished sessions per event in MB (default `2048`). |
 | `PORT` | no | Host listen port in Compose (default `8000`). |
 | `MAX_UPLOAD_MB` | no | Per-photo limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video limit in MB (default `500`). |

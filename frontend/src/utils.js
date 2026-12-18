@@ -199,6 +199,7 @@ const ERROR_CODE_KEYS = {
   empty_file: "errors.empty_file",
   session_closed: "errors.session_closed",
   chunks_missing: "errors.chunks_missing",
+  too_many_uploads: "errors.too_many_uploads",
   ffmpeg_unavailable: "errors.ffmpeg_unavailable",
   storage_unavailable: "errors.storage_unavailable",
   invalid_name: "errors.invalid_name",

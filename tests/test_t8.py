@@ -4,14 +4,19 @@
 
 from __future__ import annotations
 
+import io
 import ipaddress
+import sqlite3
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from afterglow.config import ConfigurationError, Settings
+from afterglow.db import Database
 from afterglow.main import create_app
+from support import upload_bytes
 
 
 def _settings(monkeypatch, tmp_path, **env_values):
@@ -212,3 +217,115 @@ def test_h2_cookie_secure_auto_and_max_age(monkeypatch, tmp_path):
         "/api/v1/admin/login", json={"password": "test-admin-password"}
     )
     assert "secure" not in off_login.headers["set-cookie"].lower()
+
+
+def _client_and_event(monkeypatch, tmp_path, *, name="Quota", **env):
+    settings = _settings(monkeypatch, tmp_path, **env)
+    app = create_app(settings)
+    client = TestClient(app)
+    assert (
+        client.post(
+            "/api/v1/admin/login", json={"password": "test-admin-password"}
+        ).status_code
+        == 204
+    )
+    event = client.post(
+        "/api/v1/admin/events", json={"name": name}
+    ).json()
+    return client, settings, app, event["id"]
+
+
+def _init(client, event_id, filename, total_size):
+    return client.post(
+        f"/api/v1/events/{event_id}/uploads/init",
+        json={
+            "filename": filename,
+            "total_size": total_size,
+            "nickname": "Alex",
+        },
+    )
+
+
+def _jpeg_payload() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), (40, 120, 180)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def test_h3_open_session_quota_and_expiry_release(monkeypatch, tmp_path):
+    client, settings, app, event_id = _client_and_event(
+        monkeypatch,
+        tmp_path,
+        MAX_OPEN_SESSIONS_PER_EVENT="1",
+    )
+    try:
+        first = _init(client, event_id, "a.jpg", 100)
+        assert first.status_code == 201
+        blocked = _init(client, event_id, "b.jpg", 100)
+        assert blocked.status_code == 429
+        assert blocked.json()["error"]["code"] == "too_many_uploads"
+        # Expired sessions are swept before counting and release quota.
+        with sqlite3.connect(settings.db_path) as conn:
+            conn.execute(
+                "UPDATE upload_sessions SET expires_at = '2000-01-01T00:00:00Z'"
+            )
+        after_expiry = _init(client, event_id, "c.jpg", 100)
+        assert after_expiry.status_code == 201
+        # Completing a session also releases the open-session quota.
+        with sqlite3.connect(settings.db_path) as conn:
+            conn.execute(
+                "UPDATE upload_sessions SET expires_at = '2000-01-01T00:00:00Z'"
+            )
+        payload = _jpeg_payload()
+        done = upload_bytes(client, event_id, payload, filename="done.jpg")
+        assert done.status_code == 200
+        again = _init(client, event_id, "d.jpg", 100)
+        assert again.status_code == 201
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def test_h3_inflight_total_quota_and_expiry_release(monkeypatch, tmp_path):
+    client, settings, app, event_id = _client_and_event(
+        monkeypatch,
+        tmp_path,
+        MAX_INFLIGHT_MB_PER_EVENT="1",
+    )
+    try:
+        first = _init(client, event_id, "a.jpg", 700_000)
+        assert first.status_code == 201
+        blocked = _init(client, event_id, "b.jpg", 700_000)
+        assert blocked.status_code == 429
+        assert blocked.json()["error"]["code"] == "too_many_uploads"
+        with sqlite3.connect(settings.db_path) as conn:
+            conn.execute(
+                "UPDATE upload_sessions SET expires_at = '2000-01-01T00:00:00Z'"
+            )
+        released = _init(client, event_id, "c.jpg", 700_000)
+        assert released.status_code == 201
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def test_h3_init_declared_limit_splits_by_extension(monkeypatch, tmp_path):
+    client, settings, app, event_id = _client_and_event(
+        monkeypatch,
+        tmp_path,
+        MAX_UPLOAD_MB="1",
+        MAX_VIDEO_MB="5",
+    )
+    try:
+        two_mb = 2 * 1024 * 1024
+        photo = _init(client, event_id, "photo.jpg", two_mb)
+        assert photo.status_code == 413
+        assert photo.json()["error"]["code"] == "file_too_large"
+        video = _init(client, event_id, "clip.mp4", two_mb)
+        assert video.status_code == 201
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
