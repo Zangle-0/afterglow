@@ -142,7 +142,7 @@ backup/restore and upgrades: see [DEPLOYMENT.md](DEPLOYMENT.md).
 | `MAX_UPLOAD_MB` | no | Per-photo limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video limit in MB (default `500`). |
 | `CONFIG_DIR` / `UPLOAD_DIR` | no | Config root (DB + `afterglow.env`) / uploads root. Defaults `./config`, `./data`. |
-| `AFTERGLOW_UID` / `AFTERGLOW_GID` | no | Host uid/gid the container runs as (default `10001`). |
+| `AFTERGLOW_UID` / `AFTERGLOW_GID` | no | Host uid/gid the container runs as (Compose default `1000`; the image's built-in user is `10001` when no `user:` mapping is set). |
 | `AFTERGLOW_TAG` | no | Hub image tag (default `latest`). |
 
 Full reference, including legacy `DATA_DIR` behaviour:

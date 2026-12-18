@@ -111,7 +111,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 | `MAX_UPLOAD_MB` | 否 | 单张照片上限 MB（默认 `25`）。 |
 | `MAX_VIDEO_MB` | 否 | 单个视频上限 MB（默认 `500`）。 |
 | `CONFIG_DIR` / `UPLOAD_DIR` | 否 | 配置目录（数据库 + `afterglow.env`）/ 上传目录，默认 `./config`、`./data`。 |
-| `AFTERGLOW_UID` / `AFTERGLOW_GID` | 否 | 容器运行的宿主 uid/gid（默认 `10001`）。 |
+| `AFTERGLOW_UID` / `AFTERGLOW_GID` | 否 | 容器运行的宿主 uid/gid（Compose 默认 `1000`；不设 `user:` 映射时镜像内置用户为 `10001`）。 |
 | `AFTERGLOW_TAG` | 否 | Hub 镜像标签（默认 `latest`）。 |
 
 完整参考（含旧 `DATA_DIR` 兼容行为）见 [DEPLOYMENT.zh-CN.md](DEPLOYMENT.zh-CN.md#配置)。

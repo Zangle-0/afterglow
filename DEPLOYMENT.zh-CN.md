@@ -159,7 +159,7 @@ docker compose -f docker-compose.hub.yml up -d
 
   `ffmpeg` 仅在 `ffmpeg`、`ffprobe` 与 libx264 全部可用时为 `true`；`libx264` 单独标识编码器。任一为 `false` 时照片上传仍可工作，视频 init/complete 回 `503 ffmpeg_unavailable`，界面显示视频降级横幅。请在镜像中安装带 libx264 的 ffmpeg，或使用提供的 Docker 镜像。
 
-- **数据卷权限：** 容器以 `AFTERGLOW_UID:AFTERGLOW_GID` 运行（默认 `10001:10001`）。若上传或启动因权限错误失败，把 `./config` 与 `./data` 都改为该 uid/gid 所有，或把 `.env` 中的 `AFTERGLOW_UID`/`AFTERGLOW_GID` 设为主机所有者的 `id -u`/`id -g` 并重建容器。在使用 ACL 存储的 NAS 上，确保同一 uid/gid 对两个挂载目录都有写权限。
+- **数据卷权限：** 容器以 `AFTERGLOW_UID:AFTERGLOW_GID` 运行（所附 Compose 文件默认 `1000:1000`；不设 `user:` 映射时镜像内置用户为 `10001`）。若上传或启动因权限错误失败，把 `./config` 与 `./data` 都改为该 uid/gid 所有，或把 `.env` 中的 `AFTERGLOW_UID`/`AFTERGLOW_GID` 设为主机所有者的 `id -u`/`id -g` 并重建容器。在使用 ACL 存储的 NAS 上，确保同一 uid/gid 对两个挂载目录都有写权限。
 
 - **端口已被占用：** 用 `ss -ltnp | grep ':8000'` 检查，在 `.env` 中改 `PORT`（主机端口），并用 `docker compose -f docker-compose.hub.yml up -d`（或 `docker compose up -d`）重建。
 
@@ -188,8 +188,8 @@ docker compose -f docker-compose.hub.yml up -d
 | `CONFIG_DIR` | 否 | 配置根目录（默认 `./config`，Docker 中为 `/app/config`）：SQLite 数据库 + 可选 `afterglow.env`。 |
 | `UPLOAD_DIR` | 否 | 上传根目录（默认 `./data`，Docker 中为 `/app/data`）：原文件、变体、未完成分片。 |
 | `DATA_DIR` | 否 | 旧单目录覆盖：单独设置时配置与上传共用该目录（旧布局、不迁移）。 |
-| `AFTERGLOW_UID` | 否 | 容器运行的主机 uid（默认 `10001`；快速开始中设为 `$(id -u)`）。 |
-| `AFTERGLOW_GID` | 否 | 容器运行的主机 gid（默认 `10001`）。 |
+| `AFTERGLOW_UID` | 否 | 容器运行的主机 uid（Compose 默认 `1000`；快速开始中设为 `$(id -u)`）。 |
+| `AFTERGLOW_GID` | 否 | 容器运行的主机 gid（Compose 默认 `1000`）。 |
 | `AFTERGLOW_IMAGE` | 否 | Docker Hub 镜像仓库覆盖（默认 `docker.io/zangle/afterglow`）。 |
 | `AFTERGLOW_TAG` | 否 | Hub Compose 的镜像标签（默认 `latest`；可固定如 `0.10.0`）。 |
 
