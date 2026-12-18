@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -101,22 +102,58 @@ def _write_renditions(
     upload: dict,
     renditions: dict[str, tuple[str, bytes, int, int]],
 ) -> list[tuple[str, str, str, int | None, int | None, int]]:
+    """Stage every rendition first, then swap files in with rollback.
+
+    Existing variants stay untouched if staging fails; once all new files are
+    written, old files are moved aside and restored if any replace fails.
+    """
     directory = _published_dir(upload_dir, upload["event_id"], upload["id"])
-    variants = []
-    for variant_kind, (name, payload, width, height) in renditions.items():
-        path = directory / name
-        _write_atomic(path, payload)
-        variants.append(
-            (
-                variant_kind,
-                path.relative_to(upload_dir).as_posix(),
-                _sha256(payload),
-                width,
-                height,
-                len(payload),
+    directory.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex
+    staged: list[tuple[Path, Path, tuple]] = []
+    try:
+        for variant_kind, (name, payload, width, height) in renditions.items():
+            path = directory / name
+            tmp_path = directory / f".{name}.new-{token}"
+            _write_atomic(tmp_path, payload)
+            staged.append(
+                (
+                    path,
+                    tmp_path,
+                    (
+                        variant_kind,
+                        path.relative_to(upload_dir).as_posix(),
+                        _sha256(payload),
+                        width,
+                        height,
+                        len(payload),
+                    ),
+                )
             )
-        )
-    return variants
+        backups: dict[Path, Path] = {}
+        installed: list[Path] = []
+        try:
+            for path, tmp_path, _meta in staged:
+                if path.exists():
+                    backup = path.with_name(f".{path.name}.bak-{token}")
+                    os.replace(path, backup)
+                    backups[path] = backup
+                os.replace(tmp_path, path)
+                installed.append(path)
+        except Exception:
+            for path in installed:
+                path.unlink(missing_ok=True)
+            for path, backup in backups.items():
+                if backup.exists():
+                    os.replace(backup, path)
+            raise
+        finally:
+            for backup in backups.values():
+                backup.unlink(missing_ok=True)
+        return [meta for _path, _tmp, meta in staged]
+    finally:
+        for _path, tmp_path, _meta in staged:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _extract_taken_at(image: Image.Image) -> str | None:
@@ -646,32 +683,38 @@ def _process_live_bundle(
     original_exif: bytes | None = None,
     icc: bytes | None = None,
     sweep_after: bool = True,
+    preserve_existing: bool = False,
 ) -> dict:
     upload_id = upload["id"]
+
+    def fail_live(error: str) -> dict:
+        if preserve_existing:
+            log.warning(
+                "live %s: %s; preserving existing active upload and variants",
+                upload_id,
+                error,
+            )
+            return {
+                "status": db_module.STATUS_ACTIVE,
+                "skipped": True,
+                "error": error,
+            }
+        return _fail(
+            db, upload_dir, upload, sha256=_sha256(data), error=error
+        )
+
     movie_path = upload_dir / motion_rel
     with tempfile.TemporaryDirectory(prefix="afterglow-live-") as tmp:
         temp_dir = Path(tmp)
         if motion_bytes is not None:
             _write_atomic(movie_path, motion_bytes)
         if not movie_path.is_file():
-            return _fail(
-                db,
-                upload_dir,
-                upload,
-                sha256=_sha256(data),
-                error="storage_unavailable",
-            )
+            return fail_live("storage_unavailable")
         try:
             info = video_module.probe_video(movie_path)
         except Exception as exc:
             log.warning("live %s: video validation failed: %s", upload_id, exc)
-            return _fail(
-                db,
-                upload_dir,
-                upload,
-                sha256=_sha256(data),
-                error="validation_failed",
-            )
+            return fail_live("validation_failed")
         preview_tmp = temp_dir / "preview.mp4"
         try:
             _transcode_preview(movie_path, preview_tmp, strip_metadata)
@@ -681,13 +724,7 @@ def _process_live_bundle(
             preview_height = int(preview_info["height"])
         except Exception as exc:
             log.warning("live %s: preview transcode failed: %s", upload_id, exc)
-            return _fail(
-                db,
-                upload_dir,
-                upload,
-                sha256=_sha256(data),
-                error="video_transcode_failed",
-            )
+            return fail_live("video_transcode_failed")
     try:
         renditions, width, height, taken_at = _process_photo_bytes(
             db,
@@ -702,18 +739,10 @@ def _process_live_bundle(
         )
     except PublishFailed as exc:
         log.warning("live %s: static publish failed: %s", upload_id, exc)
-        return _fail(
-            db, upload_dir, upload, sha256=_sha256(data), error=exc.code
-        )
+        return fail_live(exc.code)
     except Exception as exc:
         log.warning("live %s: static publish failed: %s", upload_id, exc)
-        return _fail(
-            db,
-            upload_dir,
-            upload,
-            sha256=_sha256(data),
-            error="image_processing_failed",
-        )
+        return fail_live("image_processing_failed")
     renditions["preview"] = (
         "preview.mp4",
         preview_bytes,
@@ -727,13 +756,7 @@ def _process_live_bundle(
         variants = _write_renditions(upload_dir, upload, renditions)
     except Exception as exc:
         log.warning("live %s: publish failed: %s", upload_id, exc)
-        return _fail(
-            db,
-            upload_dir,
-            upload,
-            sha256=_sha256(data),
-            error="storage_unavailable",
-        )
+        return fail_live("storage_unavailable")
     if not db.finalize_upload_pipeline(
         upload_id,
         sha256=_sha256(data),
@@ -852,6 +875,10 @@ def process_upload(
     motion_bytes = extract_android_motion(data)
     if motion_bytes is not None:
         motion_rel = _write_motion_file(upload_dir, upload, motion_bytes, ".mp4")
+        preserve_existing = (
+            upload["status"] == db_module.STATUS_ACTIVE
+            and _variants_present(db, upload_dir, upload)
+        )
         return _process_live_bundle(
             db,
             upload_dir,
@@ -865,6 +892,7 @@ def process_upload(
             original_exif=original_exif,
             icc=icc,
             sweep_after=sweep_after,
+            preserve_existing=preserve_existing,
         )
 
     # F-3 iPhone pairing: photo arrives after an unpaired MOV.
@@ -936,12 +964,27 @@ def _process_live_existing(
     upload_id = upload["id"]
     if upload["status"] == db_module.STATUS_DELETED and not force:
         return {"status": upload["status"], "skipped": True}
+    preserve_existing = (
+        upload["status"] == db_module.STATUS_ACTIVE
+        and _variants_present(db, upload_dir, upload)
+    )
+
+    def fail_existing(error: str, sha256: str | None) -> dict:
+        if preserve_existing:
+            log.warning(
+                "live %s: %s; preserving existing active upload and variants",
+                upload_id,
+                error,
+            )
+            return {"status": db_module.STATUS_ACTIVE, "skipped": True, "error": error}
+        return _fail(db, upload_dir, upload, sha256=sha256, error=error)
+
     original_path = upload_dir / upload["stored_path"]
     try:
         data = original_path.read_bytes()
     except OSError as exc:
         log.warning("live %s: original unreadable: %s", upload_id, exc)
-        return _fail(db, upload_dir, upload, sha256=None, error="storage_unavailable")
+        return fail_existing("storage_unavailable", None)
     digest = _sha256(data)
     if (
         not force
@@ -958,10 +1001,10 @@ def _process_live_existing(
         original_exif, _xmp, icc = _image_exif_info(data, kind, probe)
     except Exception as exc:
         log.warning("live %s: image decode failed: %s", upload_id, exc)
-        return _fail(db, upload_dir, upload, sha256=digest, error="image_decode_failed")
+        return fail_existing("image_decode_failed", digest)
     motion_rel = upload.get("motion_path")
     if not motion_rel:
-        return _fail(db, upload_dir, upload, sha256=digest, error="storage_unavailable")
+        return fail_existing("storage_unavailable", digest)
     return _process_live_bundle(
         db,
         upload_dir,
@@ -975,6 +1018,7 @@ def _process_live_existing(
         original_exif=original_exif,
         icc=icc,
         sweep_after=sweep_after,
+        preserve_existing=preserve_existing,
     )
 
 
@@ -1224,7 +1268,9 @@ def sweep_event(
                 result = process_upload(
                     db, upload_dir, upload["id"], force=True, sweep_after=False
                 )
-                if result["status"] == db_module.STATUS_ACTIVE:
+                if result["status"] == db_module.STATUS_ACTIVE and not result.get(
+                    "skipped"
+                ):
                     regenerated += 1
         else:
             try:

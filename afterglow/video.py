@@ -84,6 +84,56 @@ def _run(args: list[str], *, timeout: int = 600) -> subprocess.CompletedProcess:
         raise VideoError(f"{args[0]} failed: {exc}") from exc
 
 
+def _as_int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _has_frames(stream: dict) -> bool:
+    for field in ("nb_frames", "duration"):
+        value = stream.get(field)
+        if value is None:
+            continue
+        try:
+            if float(value) > 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _is_attached_pic(stream: dict) -> bool:
+    disposition = stream.get("disposition")
+    if not isinstance(disposition, dict):
+        disposition = {}
+    value = disposition.get("attached_pic", stream.get("attached_pic", 0))
+    if value in (1, True, "1"):
+        return True
+    return str(value).strip().lower() in ("true", "yes")
+
+
+def _select_video_stream(video_streams: list[dict]) -> dict:
+    # Prefer regular streams over embedded cover art unless cover art is all
+    # that's available.
+    candidates = [
+        stream for stream in video_streams if not _is_attached_pic(stream)
+    ]
+    if not candidates:
+        candidates = list(video_streams)
+    framed = [stream for stream in candidates if _has_frames(stream)]
+    pool = framed or candidates
+
+    def rank(stream: dict) -> tuple[int, int]:
+        width = max(_as_int(stream.get("width")), 0)
+        height = max(_as_int(stream.get("height")), 0)
+        index = _as_int(stream.get("index"), 1 << 30)
+        return (-(width * height), index)
+
+    return min(pool, key=rank)
+
+
 def probe_video(path: Path) -> dict:
     """Validate that path has a readable video stream and return metadata."""
     if missing_media_tools():
@@ -95,8 +145,10 @@ def probe_video(path: Path) -> dict:
             "error",
             "-show_entries",
             "format=duration:format_tags=creation_time,location"
-            ":stream=codec_type,codec_name,width,height"
-            ":stream_tags=creation_time,location",
+            ":stream=codec_type,codec_name,width,height,index,nb_frames,"
+            "duration,r_frame_rate"
+            ":stream_tags=creation_time,location"
+            ":stream_disposition=attached_pic",
             "-of",
             "json",
             str(path),
@@ -115,7 +167,7 @@ def probe_video(path: Path) -> dict:
     ]
     if not video_streams:
         raise VideoError("no video stream found")
-    video_stream = video_streams[0]
+    video_stream = _select_video_stream(video_streams)
     width = video_stream.get("width")
     height = video_stream.get("height")
     if not width or not height:
@@ -163,6 +215,7 @@ def probe_video(path: Path) -> dict:
         "width": int(width),
         "height": int(height),
         "video_codec": video_stream.get("codec_name") or "",
+        "stream_index": _as_int(video_stream.get("index"), 0),
         "has_audio": any(
             stream.get("codec_type") == "audio" for stream in streams
         ),
@@ -195,6 +248,12 @@ def transcode_preview(
         "error",
         "-i",
         str(src),
+        "-map",
+        f"0:{info.get('stream_index', 0)}",
+    ]
+    if info["has_audio"]:
+        args += ["-map", "0:a?"]
+    args += [
         "-map_metadata",
         "-1",
         "-vf",

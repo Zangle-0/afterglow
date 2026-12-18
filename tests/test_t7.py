@@ -4,13 +4,17 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 import sqlite3
+import subprocess
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from afterglow import pipeline
+from afterglow import video as video_module
 from afterglow.db import Database
 from afterglow.main import create_app
 from support import api_login, upload_bytes, wait_until
@@ -129,6 +133,235 @@ def test_d1_container_element_mime_first_with_gainmap(tmp_path):
     # GainMap entry is ignored; removing only the MotionPhoto block fails.
     no_motion = sample.replace(b"<Item:Semantic>MotionPhoto</Item:Semantic>", b"")
     assert pipeline.extract_android_motion(no_motion) is None
+
+
+def _fake_ffprobe_payload(monkeypatch, payload: dict):
+    seen = {}
+
+    def fake_run(args, timeout=600):
+        seen["args"] = args
+        return subprocess.CompletedProcess(
+            args, 0, json.dumps(payload), ""
+        )
+
+    monkeypatch.setattr(video_module, "missing_media_tools", lambda: [])
+    monkeypatch.setattr(video_module, "_run", fake_run)
+    return seen
+
+
+def _stream(
+    index,
+    width,
+    height,
+    *,
+    nb_frames="0",
+    duration="0.000000",
+    attached_pic=0,
+    codec="h264",
+):
+    return {
+        "index": index,
+        "codec_type": "video",
+        "codec_name": codec,
+        "width": width,
+        "height": height,
+        "nb_frames": nb_frames,
+        "duration": duration,
+        "r_frame_rate": "30/1",
+        "disposition": {"attached_pic": attached_pic},
+    }
+
+
+def test_r2_probe_video_prefers_framed_stream_over_zero_frame(monkeypatch):
+    payload = {
+        "streams": [
+            _stream(0, 4032, 3024, nb_frames="0", duration="0.000000"),
+            _stream(1, 1440, 1080, nb_frames="113883", duration="7.5"),
+        ],
+        "format": {"duration": "7.5"},
+    }
+    seen = _fake_ffprobe_payload(monkeypatch, payload)
+    info = video_module.probe_video(Path("pixel-motion.mp4"))
+    assert info["stream_index"] == 1
+    assert (info["width"], info["height"]) == (1440, 1080)
+    assert info["video_codec"] == "h264"
+    entries = seen["args"][seen["args"].index("-show_entries") + 1]
+    assert "nb_frames" in entries and "stream_disposition=attached_pic" in entries
+
+
+def test_r2_probe_video_ignores_attached_pic_cover(monkeypatch):
+    payload = {
+        "streams": [
+            _stream(
+                0,
+                4032,
+                3024,
+                nb_frames="1",
+                duration="0.1",
+                attached_pic=1,
+                codec="mjpeg",
+            ),
+            _stream(2, 640, 480, nb_frames="10", duration="1.0"),
+        ],
+        "format": {"duration": "1.0"},
+    }
+    _fake_ffprobe_payload(monkeypatch, payload)
+    info = video_module.probe_video(Path("cover.mp4"))
+    assert info["stream_index"] == 2
+    assert (info["width"], info["height"]) == (640, 480)
+    assert info["video_codec"] == "h264"
+
+    only_cover = {
+        "streams": [payload["streams"][0]],
+        "format": {"duration": "0.1"},
+    }
+    _fake_ffprobe_payload(monkeypatch, only_cover)
+    fallback = video_module.probe_video(Path("cover-only.mp4"))
+    assert fallback["stream_index"] == 0
+
+
+def test_r2_transcode_preview_dual_stream_uses_framed_stream(tmp_path):
+    src = tmp_path / "dual-stream.mp4"
+    dst = tmp_path / "preview.mp4"
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x480:rate=10:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:size=1280x720:rate=1:duration=1",
+            "-map",
+            "0:v",
+            "-map",
+            "1:v",
+            "-c:v:0",
+            "libx264",
+            "-pix_fmt:v:0",
+            "yuv420p",
+            "-c:v:1",
+            "mjpeg",
+            "-disposition:v:1",
+            "attached_pic",
+            str(src),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    source_info = video_module.probe_video(src)
+    assert source_info["stream_index"] == 0
+    preview_info = video_module.transcode_preview(src, dst)
+    assert (preview_info["width"], preview_info["height"]) == (640, 480)
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,nb_frames",
+            "-of",
+            "json",
+            str(dst),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    stream = json.loads(probe.stdout)["streams"][0]
+    assert (stream["width"], stream["height"]) == (640, 480)
+    assert int(stream["nb_frames"]) > 0
+
+
+def test_r2_sweep_failed_live_conversion_preserves_existing_photo(
+    monkeypatch, tmp_path, caplog
+):
+    client, settings, app = _env(monkeypatch, tmp_path)
+    try:
+        video = _make_mp4(tmp_path / "motion.mp4")
+        ev = _event(client, "Preserve Photo")
+        plain = _jpeg_with_metadata(size=(240, 160), orientation=1)
+        body = upload_bytes(
+            client, ev["id"], plain, filename="MVIMG_keep.jpg"
+        ).json()
+        assert body["kind"] == "photo" and body["status"] == "active"
+        db = Database(settings.db_path, settings.upload_dir)
+        upload_id = body["id"]
+        original = settings.upload_dir / db.get_upload(upload_id)["stored_path"]
+        original.write_bytes(_container_motion_jpeg(video))
+        with sqlite3.connect(settings.db_path) as conn:
+            conn.execute(
+                "UPDATE uploads SET pipeline_version = 2 WHERE id = ?",
+                (upload_id,),
+            )
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+        before_row = db.get_upload(upload_id)
+        before_variants = {
+            v["kind"]: v for v in db.list_variants(upload_id)
+        }
+        assert set(before_variants) == {"publish", "large", "medium", "thumb"}
+        before_files = {
+            kind: (settings.upload_dir / variant["path"]).read_bytes()
+            for kind, variant in before_variants.items()
+        }
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                pipeline,
+                "_transcode_preview",
+                lambda *args, **kwargs: (_ for _ in ()).throw(
+                    video_module.VideoError("no video stream found")
+                ),
+            )
+            with caplog.at_level(logging.WARNING, logger="afterglow.pipeline"):
+                result = pipeline.sweep_event(
+                    db, settings.upload_dir, ev["id"]
+                )
+
+        assert result["regenerated"] == 0
+        after_row = db.get_upload(upload_id)
+        assert after_row["status"] == "active"
+        assert after_row["kind"] == "photo"
+        assert after_row["pipeline_version"] == 2
+        assert after_row["sha256"] == before_row["sha256"]
+        after_variants = {
+            v["kind"]: v for v in db.list_variants(upload_id)
+        }
+        assert after_variants == before_variants
+        for kind, variant in before_variants.items():
+            path = settings.upload_dir / variant["path"]
+            assert path.is_file()
+            assert path.read_bytes() == before_files[kind]
+        gallery = client.get(
+            f"/api/v1/events/{ev['id']}/gallery"
+        ).json()["uploads"]
+        assert any(item["id"] == upload_id for item in gallery)
+        assert "preserving existing active upload" in caplog.text
+
+        # A later attempt with working transcoding still succeeds and adds
+        # the dynamic preview without losing the static photo.
+        retry = pipeline.sweep_event(db, settings.upload_dir, ev["id"])
+        assert retry["regenerated"] == 1
+        live_row = db.get_upload(upload_id)
+        assert live_row["kind"] == "live"
+        assert live_row["status"] == "active"
+        assert live_row["pipeline_version"] == 3
+        variants = {v["kind"] for v in db.list_variants(upload_id)}
+        assert {"publish", "large", "medium", "thumb", "preview"} <= variants
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
 
 
 def test_d1_container_rejects_wrong_mime_and_bad_bounds(tmp_path):
