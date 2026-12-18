@@ -793,7 +793,7 @@ def test_f3_iphone_pairing_both_orders(monkeypatch, tmp_path, order):
 def test_i6_i7_cache_304_range_large_and_startup_backfill(monkeypatch, tmp_path):
     client, settings, app = _env(monkeypatch, tmp_path)
     try:
-        assert pipeline.PIPELINE_VERSION == 2
+        assert pipeline.PIPELINE_VERSION == 3
         ev = _event(client, "Cache")
         # Colourful noisy image large enough that large is downscaled to 2048.
         img = Image.new("RGB", (2600, 1800), (40, 100, 160))

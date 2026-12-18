@@ -700,6 +700,13 @@ class Database:
                 (task_state, upload_id),
             )
 
+    def set_upload_pipeline_version(self, upload_id: int, version: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE uploads SET pipeline_version = ? WHERE id = ?",
+                (version, upload_id),
+            )
+
     def update_upload_video_meta(
         self,
         upload_id: int,

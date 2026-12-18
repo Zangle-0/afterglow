@@ -34,7 +34,7 @@ register_heif_opener()
 
 log = logging.getLogger("afterglow.pipeline")
 
-PIPELINE_VERSION = 2
+PIPELINE_VERSION = 3
 
 PHOTO_VARIANT_KINDS = ("publish", "large", "medium", "thumb")
 LIVE_VARIANT_KINDS = PHOTO_VARIANT_KINDS + ("preview",)
@@ -472,11 +472,125 @@ def _find_partner(db: Database, upload: dict, *, want: str) -> dict | None:
     return None
 
 
+def _motion_flag(text: str) -> bool:
+    return bool(re.search(r"GCamera:MotionPhoto\s*=\s*[\"']?1\b", text))
+
+
+def _xml_attr(attrs: str, name: str) -> str | None:
+    match = re.search(
+        rf"(?:[A-Za-z_][\w.-]*:)?{name}\s*=\s*([\"'])(.*?)\1",
+        attrs,
+        re.S,
+    )
+    return match.group(2) if match else None
+
+
+def _xml_child(body: str | None, name: str) -> str | None:
+    if not body:
+        return None
+    match = re.search(
+        rf"<(?:[A-Za-z_][\w.-]*:)?{name}\b[^>]*>(.*?)</(?:[A-Za-z_][\w.-]*:)?{name}\s*>",
+        body,
+        re.S,
+    )
+    if not match:
+        return None
+    value = re.sub(r"<[^>]+>", "", match.group(1)).strip()
+    return value or None
+
+
+def _item_field(attrs: str, body: str | None, name: str) -> str | None:
+    value = _xml_attr(attrs, name)
+    if value is not None:
+        return value.strip()
+    return _xml_child(body, name)
+
+
+def _container_motion_tail(xmp: bytes | None) -> tuple[int, int] | None:
+    """Return (length, padding) for the MotionPhoto video/mp4 item."""
+    if not xmp:
+        return None
+    text = xmp.decode("utf-8", "ignore")
+    if not _motion_flag(text):
+        return None
+    item_re = re.compile(
+        r"<(?P<tag>(?:[A-Za-z_][\w.-]*:)?Item)\b(?P<attrs>[^>]*?)"
+        r"(?:/>|>(?P<body>.*?)</(?P=tag)\s*>)",
+        re.S,
+    )
+    for match in item_re.finditer(text):
+        attrs = match.group("attrs") or ""
+        body = match.group("body")
+        semantic = _item_field(attrs, body, "Semantic")
+        mime = _item_field(attrs, body, "Mime")
+        if semantic != "MotionPhoto" or mime != "video/mp4":
+            continue
+        length_raw = _item_field(attrs, body, "Length")
+        if not length_raw or not length_raw.isdigit():
+            continue
+        padding_raw = _item_field(attrs, body, "Padding") or "0"
+        if not padding_raw.isdigit():
+            continue
+        return int(length_raw), int(padding_raw)
+    # Element-only XMP may serialize Semantic/Mime/Length/Padding as sibling
+    # child elements without an enclosing Item element.
+    sem_re = re.compile(
+        r"<(?:[A-Za-z_][\w.-]*:)?Semantic\b[^>]*>\s*([^<]+?)\s*</"
+        r"(?:[A-Za-z_][\w.-]*:)?Semantic\s*>",
+        re.S,
+    )
+    semantic_matches = list(sem_re.finditer(text))
+    for index, match in enumerate(semantic_matches):
+        if match.group(1).strip() != "MotionPhoto":
+            continue
+        end = (
+            semantic_matches[index + 1].start()
+            if index + 1 < len(semantic_matches)
+            else min(len(text), match.end() + 4096)
+        )
+        block = text[match.end() : end]
+        mime = _xml_child(block, "Mime")
+        length_raw = _xml_child(block, "Length")
+        padding_raw = _xml_child(block, "Padding") or "0"
+        if (
+            mime == "video/mp4"
+            and length_raw
+            and length_raw.isdigit()
+            and padding_raw.isdigit()
+        ):
+            return int(length_raw), int(padding_raw)
+    return None
+
+
+def _motion_candidate_bounds(
+    data_len: int, xmp: bytes | None
+) -> tuple[int, int] | None:
+    """Return absolute (start, end) bounds for an embedded MP4 candidate."""
+    if not xmp:
+        return None
+    text = xmp.decode("utf-8", "ignore")
+    if not _motion_flag(text):
+        return None
+    old = re.search(r"(?:GCamera:)?MicroVideoOffset\s*=\s*[\"']?(\d+)", text)
+    if old:
+        offset = int(old.group(1))
+        if 12 < offset < data_len:
+            return data_len - offset, data_len
+    tail = _container_motion_tail(xmp)
+    if tail is not None:
+        length, padding = tail
+        start = data_len - padding - length
+        end = start + length
+        if length >= 12 and padding >= 0 and 0 <= start < end <= data_len:
+            return start, end
+    return None
+
+
 def _motion_regex(xmp: bytes | None) -> int | None:
     if not xmp:
         return None
     text = xmp.decode("utf-8", "ignore")
-    if not re.search(r"GCamera:MotionPhoto\s*=\s*[\"']?1\b", text):
+    if not _motion_flag(text):
         return None
     match = re.search(
         r"(?:GCamera:)?MicroVideoOffset\s*=\s*[\"']?(\d+)", text
@@ -490,13 +604,31 @@ def extract_android_motion(data: bytes) -> bytes | None:
     """Extract Android Motion Photo trailing MP4 if XMP marker + ftyp verify."""
     if detect_kind(data[:16]) != "jpeg":
         return None
-    offset = _motion_regex(meta.extract_jpeg_xmp(data))
-    if offset is None or offset <= 12 or offset >= len(data):
+    xmp = meta.extract_jpeg_xmp(data)
+    bounds = _motion_candidate_bounds(len(data), xmp)
+    if bounds is None:
         return None
-    candidate = data[len(data) - offset :]
+    start, end = bounds
+    candidate = data[start:end]
     if len(candidate) < 12 or candidate[4:8] != b"ftyp":
         return None
     return candidate
+
+
+def detect_android_motion_header(path: Path) -> bool:
+    """Fast XMP-header recheck for startup backfill; seeks only to MP4 head."""
+    size = path.stat().st_size
+    xmp = meta.read_jpeg_xmp_header(path)
+    bounds = _motion_candidate_bounds(size, xmp)
+    if bounds is None:
+        return False
+    start, end = bounds
+    if end - start < 12:
+        return False
+    with path.open("rb") as fh:
+        fh.seek(start)
+        head = fh.read(12)
+    return len(head) >= 8 and head[4:8] == b"ftyp"
 
 
 def _write_motion_file(upload_dir: Path, upload: dict, payload: bytes, ext: str) -> str:
@@ -1047,6 +1179,9 @@ def sweep_event(
 ) -> dict:
     removed = 0
     regenerated = 0
+    audited = 0
+    motion_hits = 0
+    audit_failed = 0
     uploads = db.list_uploads(event_id)
     expected: set[Path] = set()
     for upload in uploads:
@@ -1066,6 +1201,55 @@ def sweep_event(
                     path.rmdir()
                 except OSError:
                     pass
+
+    # v3 backfill audit: old active photos are checked from their JPEG XMP
+    # header only. Non-motion photos are marked v3 without re-encoding; hits
+    # are queued as photo_pipeline tasks so conversion to live never blocks
+    # startup. Any failure is logged/counted and leaves the row untouched.
+    for upload in uploads:
+        if upload["status"] != db_module.STATUS_ACTIVE:
+            continue
+        if upload.get("kind", "photo") != "photo":
+            continue
+        if (upload.get("pipeline_version") or 0) >= PIPELINE_VERSION:
+            continue
+        pending = any(
+            task["state"] in ("queued", "running")
+            for task in db.list_tasks(upload["id"])
+        )
+        if pending:
+            continue
+        original = upload_dir / upload["stored_path"]
+        try:
+            is_motion = detect_android_motion_header(original)
+        except Exception as exc:
+            audit_failed += 1
+            log.warning(
+                "motion audit failed for upload %s: %s", upload["id"], exc
+            )
+            continue
+        if is_motion:
+            motion_hits += 1
+            if defer_video:
+                db.create_task(upload["id"], "photo_pipeline")
+            else:
+                result = process_upload(
+                    db, upload_dir, upload["id"], force=True, sweep_after=False
+                )
+                if result["status"] == db_module.STATUS_ACTIVE:
+                    regenerated += 1
+        else:
+            try:
+                db.set_upload_pipeline_version(upload["id"], PIPELINE_VERSION)
+                upload["pipeline_version"] = PIPELINE_VERSION
+                audited += 1
+            except Exception as exc:
+                audit_failed += 1
+                log.warning(
+                    "motion audit mark failed for upload %s: %s",
+                    upload["id"],
+                    exc,
+                )
 
     for upload in uploads:
         if upload["status"] != db_module.STATUS_ACTIVE:
@@ -1089,12 +1273,22 @@ def sweep_event(
                 regenerated += 1
 
     log.info(
-        "sweep event %s: removed %d orphan file(s), regenerated %d upload(s)",
+        "sweep event %s: removed %d orphan file(s), regenerated %d upload(s),"
+        " audited %d photo(s), motion hits %d, audit failures %d",
         event_id,
         removed,
         regenerated,
+        audited,
+        motion_hits,
+        audit_failed,
     )
-    return {"removed": removed, "regenerated": regenerated}
+    return {
+        "removed": removed,
+        "regenerated": regenerated,
+        "audited": audited,
+        "motion_hits": motion_hits,
+        "audit_failed": audit_failed,
+    }
 
 
 def sweep_all(

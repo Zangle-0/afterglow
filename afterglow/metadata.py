@@ -498,6 +498,46 @@ def extract_jpeg_xmp(data: bytes) -> bytes | None:
     return None
 
 
+def read_jpeg_xmp_header(path, *, max_segments: int = 64) -> bytes | None:
+    """Read only JPEG header marker segments to locate the XMP APP1 packet.
+
+    Used by startup backfill so a large original is never loaded or decoded.
+    Stops at SOS/EOI or after a bounded number of segments.
+    """
+    prefix = b"http://ns.adobe.com/xap/1.0/\x00"
+    with path.open("rb") as fh:
+        if fh.read(2) != b"\xff\xd8":
+            return None
+        for _ in range(max_segments):
+            lead = fh.read(1)
+            if not lead:
+                return None
+            if lead != b"\xff":
+                return None
+            marker_byte = fh.read(1)
+            while marker_byte == b"\xff":
+                marker_byte = fh.read(1)
+            if not marker_byte:
+                return None
+            marker = marker_byte[0]
+            if marker in (0xD8, 0xD9, 0xDA):
+                return None
+            if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+                continue
+            size_bytes = fh.read(2)
+            if len(size_bytes) != 2:
+                return None
+            size = int.from_bytes(size_bytes, "big")
+            if size < 2:
+                return None
+            payload = fh.read(size - 2)
+            if len(payload) != size - 2:
+                return None
+            if marker == 0xE1 and payload.startswith(prefix):
+                return payload[len(prefix) :]
+    return None
+
+
 def _iter_png_chunks(data: bytes):
     if not data.startswith(_PNG_SIGNATURE):
         return

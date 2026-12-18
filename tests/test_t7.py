@@ -1,0 +1,242 @@
+# Copyright 2026 Zangle
+# SPDX-License-Identifier: Apache-2.0
+"""T7 acceptance coverage: D-1 motion Container parsing + backfill."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from afterglow import pipeline
+from afterglow.db import Database
+from afterglow.main import create_app
+from support import api_login, upload_bytes, wait_until
+from test_t6 import (
+    _env,
+    _event,
+    _insert_jpeg_segment,
+    _jpeg_with_metadata,
+    _make_mp4,
+    _motion_photo_jpeg,
+)
+
+
+def _container_motion_jpeg(
+    video: bytes,
+    *,
+    element: bool = False,
+    padding: int = 0,
+    gainmap: bytes = b"G" * 4096,
+) -> bytes:
+    base = _jpeg_with_metadata(size=(240, 160), orientation=1)
+    if element:
+        item = (
+            "<rdf:li rdf:parseType=\"Resource\">"
+            "<Item:Semantic>MotionPhoto</Item:Semantic>"
+            "<Item:Mime>video/mp4</Item:Mime>"
+            f"<Item:Length>{len(video)}</Item:Length>"
+            f"<Item:Padding>{padding}</Item:Padding>"
+            "</rdf:li>"
+        )
+        gain = (
+            "<rdf:li rdf:parseType=\"Resource\">"
+            "<Item:Semantic>GainMap</Item:Semantic>"
+            "<Item:Mime>image/jpeg</Item:Mime>"
+            f"<Item:Length>{len(gainmap)}</Item:Length>"
+            "<Item:Padding>0</Item:Padding>"
+            "</rdf:li>"
+        )
+        directory = f'<Container:Directory><rdf:Seq>{gain}{item}</rdf:Seq></Container:Directory>'
+    else:
+        directory = (
+            '<Container:Directory><rdf:Seq>'
+            '<rdf:li rdf:parseType="Resource"><Container:Item '
+            'Item:Mime="image/jpeg" Item:Semantic="Primary" '
+            'Item:Length="0" Item:Padding="0"/></rdf:li>'
+            '<rdf:li rdf:parseType="Resource"><Container:Item '
+            'Item:Mime="image/jpeg" Item:Semantic="GainMap" '
+            f'Item:Length="{len(gainmap)}" Item:Padding="0"/></rdf:li>'
+            '<rdf:li rdf:parseType="Resource"><Container:Item '
+            'Item:Mime="video/mp4" Item:Semantic="MotionPhoto" '
+            f'Item:Length="{len(video)}" Item:Padding="{padding}"/></rdf:li>'
+            "</rdf:Seq></Container:Directory>"
+        )
+    xmp = (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" '
+        'xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" '
+        'xmlns:Container="http://ns.google.com/photos/1.0/container/" '
+        'xmlns:Item="http://ns.google.com/photos/1.0/container/item/" '
+        'GCamera:MotionPhoto="1" GCamera:MotionPhotoVersion="1">'
+        f"{directory}</rdf:Description></rdf:RDF></x:xmpmeta>"
+    ).encode()
+    out = _insert_jpeg_segment(
+        base, 0xE1, b"http://ns.adobe.com/xap/1.0/\x00" + xmp
+    )
+    return out + gainmap + video + (b"\x00" * padding)
+
+
+def test_d1_extract_container_element_and_attribute_samples(tmp_path):
+    video = _make_mp4(tmp_path / "motion.mp4")
+    attr_sample = _container_motion_jpeg(video, element=False, padding=7)
+    elem_sample = _container_motion_jpeg(video, element=True)
+    old_sample = _motion_photo_jpeg(video)
+    plain = _jpeg_with_metadata(size=(120, 80), orientation=1)
+
+    assert pipeline.extract_android_motion(attr_sample) == video
+    assert pipeline.extract_android_motion(elem_sample) == video
+    assert pipeline.extract_android_motion(old_sample) == video
+    assert pipeline.extract_android_motion(plain) is None
+
+    attr_path = tmp_path / "attr.jpg"
+    elem_path = tmp_path / "elem.jpg"
+    plain_path = tmp_path / "plain.jpg"
+    attr_path.write_bytes(attr_sample)
+    elem_path.write_bytes(elem_sample)
+    plain_path.write_bytes(plain)
+    assert pipeline.detect_android_motion_header(attr_path) is True
+    assert pipeline.detect_android_motion_header(elem_path) is True
+    assert pipeline.detect_android_motion_header(plain_path) is False
+
+
+def test_d1_container_rejects_wrong_mime_and_bad_bounds(tmp_path):
+    video = _make_mp4(tmp_path / "motion.mp4")
+    sample = _container_motion_jpeg(video).replace(
+        b'Item:Mime="video/mp4"', b'Item:Mime="video/webm"'
+    )
+    assert pipeline.extract_android_motion(sample) is None
+    sample2 = _container_motion_jpeg(video).replace(
+        f'Item:Length="{len(video)}"'.encode(),
+        f'Item:Length="{len(video) + 10**6}"'.encode(),
+    )
+    assert pipeline.extract_android_motion(sample2) is None
+
+
+def test_d1_container_uploads_become_live_with_variants(monkeypatch, tmp_path):
+    client, settings, app = _env(monkeypatch, tmp_path)
+    try:
+        video = _make_mp4(tmp_path / "motion.mp4")
+        ev = _event(client, "Motion Container")
+        for element, name in ((False, "attr.jpg"), (True, "elem.jpg")):
+            sample = _container_motion_jpeg(video, element=element)
+            resp = upload_bytes(
+                client, ev["id"], sample, filename=name, nickname="Alex"
+            )
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["kind"] == "live"
+            assert body["status"] == "active"
+            assert set(body["media"]) == {
+                "publish",
+                "large",
+                "medium",
+                "thumb",
+                "preview",
+            }
+            preview = client.get(body["media"]["preview"])
+            assert preview.status_code == 200
+            assert preview.headers["content-type"].startswith("video/mp4")
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def test_d1_startup_backfill_converts_existing_photo_idempotently(
+    monkeypatch, tmp_path
+):
+    client, settings, app = _env(monkeypatch, tmp_path)
+    try:
+        video = _make_mp4(tmp_path / "motion.mp4")
+        ev = _event(client, "Backfill Motion")
+        plain = _jpeg_with_metadata(size=(240, 160), orientation=1)
+        body = upload_bytes(
+            client, ev["id"], plain, filename="MVIMG_old.jpg"
+        ).json()
+        assert body["kind"] == "photo"
+        db = Database(settings.db_path, settings.upload_dir)
+        upload_id = body["id"]
+        original = settings.upload_dir / db.get_upload(upload_id)["stored_path"]
+        original.write_bytes(_container_motion_jpeg(video))
+        with sqlite3.connect(settings.db_path) as conn:
+            conn.execute(
+                "UPDATE uploads SET pipeline_version = 2 WHERE id = ?",
+                (upload_id,),
+            )
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+    except Exception:
+        app.state.worker.stop()
+        raise
+
+    app2 = create_app(settings)
+    try:
+        assert wait_until(
+            lambda: db.get_upload(upload_id)["kind"] == "live"
+            and db.get_upload(upload_id)["status"] == "active",
+            timeout=60,
+        )
+        variants = {v["kind"] for v in db.list_variants(upload_id)}
+        assert {"publish", "large", "medium", "thumb", "preview"} <= variants
+        assert db.get_upload(upload_id)["pipeline_version"] == 3
+
+        tasks_before = len(db.list_tasks(upload_id))
+        result = pipeline.sweep_event(
+            db, settings.upload_dir, ev["id"], defer_video=True
+        )
+        assert result["motion_hits"] == 0
+        assert db.get_upload(upload_id)["pipeline_version"] == 3
+        assert len(db.list_tasks(upload_id)) == tasks_before
+    finally:
+        app2.state.worker.stop()
+        if getattr(app2.state.worker, "_thread", None):
+            app2.state.worker._thread.join(timeout=5)
+
+
+def test_d1_backfill_marks_plain_photo_and_survives_audit_failure(
+    monkeypatch, tmp_path
+):
+    client, settings, app = _env(monkeypatch, tmp_path)
+    try:
+        ev = _event(client, "Audit")
+        plain = _jpeg_with_metadata(size=(200, 140), orientation=1)
+        plain_body = upload_bytes(
+            client, ev["id"], plain, filename="plain.jpg"
+        ).json()
+        broken_body = upload_bytes(
+            client, ev["id"], plain, filename="broken.jpg"
+        ).json()
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+        db = Database(settings.db_path, settings.upload_dir)
+        with sqlite3.connect(settings.db_path) as conn:
+            conn.execute(
+                "UPDATE uploads SET pipeline_version = 2 WHERE id IN (?, ?)",
+                (plain_body["id"], broken_body["id"]),
+            )
+        broken_original = (
+            settings.upload_dir / db.get_upload(broken_body["id"])["stored_path"]
+        )
+        broken_original.unlink()
+        tasks_before = len(db.list_tasks(plain_body["id"]))
+        result = pipeline.sweep_event(
+            db, settings.upload_dir, ev["id"], defer_video=True
+        )
+        assert result["audited"] >= 1
+        assert result["audit_failed"] >= 1
+        assert db.get_upload(plain_body["id"])["pipeline_version"] == 3
+        assert len(db.list_tasks(plain_body["id"])) == tasks_before
+        assert db.get_upload(broken_body["id"])["pipeline_version"] == 2
+        again = pipeline.sweep_event(
+            db, settings.upload_dir, ev["id"], defer_video=True
+        )
+        assert again["audited"] == 0
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
