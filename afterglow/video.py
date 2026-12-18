@@ -91,17 +91,41 @@ def _as_int(value, default: int = 0) -> int:
         return default
 
 
+def _as_number(value) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _has_positive_frame_rate(value) -> bool:
+    if value is None:
+        return False
+    text = str(value).strip()
+    if not text:
+        return False
+    if "/" in text:
+        numerator, denominator = text.split("/", 1)
+        num = _as_number(numerator.strip())
+        den = _as_number(denominator.strip())
+        return num is not None and den is not None and den > 0 and num / den > 0
+    rate = _as_number(text)
+    return rate is not None and rate > 0
+
+
 def _has_frames(stream: dict) -> bool:
-    for field in ("nb_frames", "duration"):
-        value = stream.get(field)
-        if value is None:
-            continue
-        try:
-            if float(value) > 0:
-                return True
-        except (TypeError, ValueError):
-            continue
-    return False
+    # nb_frames is authoritative when ffprobe provides a numeric value:
+    # a zero-frame track may still declare a non-zero container duration.
+    if "nb_frames" in stream:
+        frame_count = _as_number(stream.get("nb_frames"))
+        if frame_count is not None:
+            return frame_count > 0
+    duration = _as_number(stream.get("duration"))
+    if duration is None or duration <= 0:
+        return False
+    return _has_positive_frame_rate(stream.get("r_frame_rate"))
 
 
 def _is_attached_pic(stream: dict) -> bool:

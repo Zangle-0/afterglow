@@ -156,6 +156,7 @@ def _stream(
     *,
     nb_frames="0",
     duration="0.000000",
+    r_frame_rate="30/1",
     attached_pic=0,
     codec="h264",
 ):
@@ -167,26 +168,78 @@ def _stream(
         "height": height,
         "nb_frames": nb_frames,
         "duration": duration,
-        "r_frame_rate": "30/1",
+        "r_frame_rate": r_frame_rate,
         "disposition": {"attached_pic": attached_pic},
     }
 
 
 def test_r2_probe_video_prefers_framed_stream_over_zero_frame(monkeypatch):
+    # Real device shape: the framed stream is lower resolution while the
+    # empty stream declares a non-zero container duration (1.182s).
     payload = {
         "streams": [
-            _stream(0, 4032, 3024, nb_frames="0", duration="0.000000"),
-            _stream(1, 1440, 1080, nb_frames="113883", duration="7.5"),
+            _stream(
+                0,
+                1440,
+                1080,
+                nb_frames="113883",
+                duration="1.265",
+                r_frame_rate="120/1",
+            ),
+            _stream(
+                1,
+                4032,
+                3024,
+                nb_frames="0",
+                duration="1.182",
+                r_frame_rate="0/0",
+            ),
         ],
-        "format": {"duration": "7.5"},
+        "format": {"duration": "1.265"},
     }
     seen = _fake_ffprobe_payload(monkeypatch, payload)
     info = video_module.probe_video(Path("pixel-motion.mp4"))
-    assert info["stream_index"] == 1
+    assert info["stream_index"] == 0
     assert (info["width"], info["height"]) == (1440, 1080)
     assert info["video_codec"] == "h264"
     entries = seen["args"][seen["args"].index("-show_entries") + 1]
     assert "nb_frames" in entries and "stream_disposition=attached_pic" in entries
+
+
+def test_r3_probe_video_missing_nb_frames_uses_duration_and_rate(monkeypatch):
+    empty = _stream(
+        0,
+        4032,
+        3024,
+        duration="1.182",
+        r_frame_rate="0/0",
+    )
+    empty.pop("nb_frames")
+    framed = _stream(
+        1,
+        1440,
+        1080,
+        duration="1.265",
+        r_frame_rate="30/1",
+    )
+    framed.pop("nb_frames")
+    payload = {
+        "streams": [empty, framed],
+        "format": {"duration": "1.265"},
+    }
+    _fake_ffprobe_payload(monkeypatch, payload)
+    info = video_module.probe_video(Path("no-nb-frames.mp4"))
+    assert info["stream_index"] == 1
+    assert (info["width"], info["height"]) == (1440, 1080)
+    assert video_module._has_frames(
+        {"duration": "1.265", "r_frame_rate": "30/1"}
+    ) is True
+    assert video_module._has_frames(
+        {"duration": "1.265", "r_frame_rate": "0/0"}
+    ) is False
+    assert video_module._has_frames(
+        {"nb_frames": "0", "duration": "1.182", "r_frame_rate": "30/1"}
+    ) is False
 
 
 def test_r2_probe_video_ignores_attached_pic_cover(monkeypatch):
