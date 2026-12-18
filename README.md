@@ -77,36 +77,52 @@ Captured from a local instance with synthetic demo data.
 
 ## Quick start
 
-You need Docker Engine with Compose v2 and `git`.
+Prebuilt multi-arch images (amd64 + arm64) are published on Docker Hub:
+[`zangle/afterglow`](https://hub.docker.com/r/zangle/afterglow). You
+need Docker Engine with Compose v2 — no clone, no build.
+
+Create a folder, save this as `docker-compose.yml`:
+
+```yaml
+services:
+  afterglow:
+    image: docker.io/zangle/afterglow:latest
+    # Run as your own user so the bind-mounted folders stay writable.
+    # The default 1000 matches most single-user Linux installs; if
+    # `id -u` prints something else, set AFTERGLOW_UID/GID accordingly.
+    user: "${AFTERGLOW_UID:-1000}:${AFTERGLOW_GID:-1000}"
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      ADMIN_PASSWORD: "change-me-please"
+      # Optional, your LAN address for on-site QR codes:
+      # LAN_BASE_URL: "http://192.168.1.10:8000"
+      # Optional, set when reachable from the public internet:
+      # PUBLIC_BASE_URL: "https://photos.example.com"
+    volumes:
+      - ./config:/app/config
+      - ./data:/app/data
+```
+
+Then create the two data folders and start it:
 
 ```bash
-git clone https://github.com/Zangle-0/afterglow.git
-cd afterglow
 mkdir -p config data
-cat > .env <<EOF
-ADMIN_PASSWORD=$(openssl rand -hex 24)
-LAN_BASE_URL=http://192.168.1.10:8000
-PUBLIC_BASE_URL=
-PORT=8000
-AFTERGLOW_UID=$(id -u)
-AFTERGLOW_GID=$(id -g)
-EOF
-chmod 600 .env
-docker compose -f docker-compose.hub.yml up -d
+docker compose up -d
 curl -fsS http://127.0.0.1:8000/healthz
 ```
 
-Replace `192.168.1.10` with your server's LAN address. A healthy
-response is `{"status":"ok","ffmpeg":true,"libx264":true}`. Open
-`http://<your-host>:8000/admin`, log in with `ADMIN_PASSWORD`, create
-an event and show the QR code. Guests land on `/e/<event_id>`; the big
-screen is `/e/<event_id>/screen`.
+A healthy response is `{"status":"ok","ffmpeg":true,"libx264":true}`.
+Open `http://<your-host>:8000/admin`, log in with `ADMIN_PASSWORD`,
+create an event and show the QR code. Guests land on `/e/<event_id>`;
+the big screen is `/e/<event_id>/screen`.
 
-To build from source instead of pulling the Hub image, run
-`docker compose up -d --build`. To pin a release, add
-`AFTERGLOW_TAG=0.10.0` to `.env`. Data persists in `./config`
-(database) and `./data` (uploads). HTTPS reverse proxy, backup/restore
-and upgrades: see [DEPLOYMENT.md](DEPLOYMENT.md).
+To pin a release, use a version tag instead of `latest`, e.g.
+`docker.io/zangle/afterglow:0.10.0`. Data persists in `./config`
+(database) and `./data` (uploads). To build from source instead, clone
+this repo and run `docker compose up -d --build`. HTTPS reverse proxy,
+backup/restore and upgrades: see [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Configuration
 

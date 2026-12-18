@@ -54,28 +54,50 @@
 
 ## 快速开始
 
-需要 Docker Engine（含 Compose v2）与 `git`。
+预构建的多架构镜像（amd64 + arm64）已发布在 Docker Hub：
+[`zangle/afterglow`](https://hub.docker.com/r/zangle/afterglow)。
+只需 Docker Engine 与 Compose v2，不用克隆、不用构建。
+
+建一个目录，把下面这段存为 `docker-compose.yml`：
+
+```yaml
+services:
+  afterglow:
+    image: docker.io/zangle/afterglow:latest
+    # 以你自己的用户运行，挂载目录才可写。默认 1000 适配大多数
+    # 单用户 Linux；若 `id -u` 输出不同，按实际值设 AFTERGLOW_UID/GID。
+    user: "${AFTERGLOW_UID:-1000}:${AFTERGLOW_GID:-1000}"
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      ADMIN_PASSWORD: "change-me-please"
+      # 可选：现场二维码用的局域网地址
+      # LAN_BASE_URL: "http://192.168.1.10:8000"
+      # 可选：公网可达时填公网地址
+      # PUBLIC_BASE_URL: "https://photos.example.com"
+    volumes:
+      - ./config:/app/config
+      - ./data:/app/data
+```
+
+然后建两个数据目录并启动：
 
 ```bash
-git clone https://github.com/Zangle-0/afterglow.git
-cd afterglow
 mkdir -p config data
-cat > .env <<EOF
-ADMIN_PASSWORD=$(openssl rand -hex 24)
-LAN_BASE_URL=http://192.168.1.10:8000
-PUBLIC_BASE_URL=
-PORT=8000
-AFTERGLOW_UID=$(id -u)
-AFTERGLOW_GID=$(id -g)
-EOF
-chmod 600 .env
-docker compose -f docker-compose.hub.yml up -d
+docker compose up -d
 curl -fsS http://127.0.0.1:8000/healthz
 ```
 
-把 `192.168.1.10` 换成你服务器的局域网地址。健康响应为 `{"status":"ok","ffmpeg":true,"libx264":true}`。打开 `http://<你的主机>:8000/admin`，用 `ADMIN_PASSWORD` 登录、创建活动、出示二维码。宾客入口是 `/e/<event_id>`，大屏是 `/e/<event_id>/screen`。
+健康响应为 `{"status":"ok","ffmpeg":true,"libx264":true}`。打开
+`http://<你的主机>:8000/admin`，用 `ADMIN_PASSWORD` 登录，建活动、
+展示二维码。宾客页在 `/e/<event_id>`，大屏在 `/e/<event_id>/screen`。
 
-不想拉 Hub 镜像、从源码构建：`docker compose up -d --build`。锁定版本：在 `.env` 加 `AFTERGLOW_TAG=0.10.0`。数据在 `./config`（数据库）与 `./data`（上传）。HTTPS 反向代理、备份恢复与升级见 [DEPLOYMENT.zh-CN.md](DEPLOYMENT.zh-CN.md)。
+想锁定版本就把 `latest` 换成版本标签，如
+`docker.io/zangle/afterglow:0.10.0`。数据在 `./config`（数据库）与
+`./data`（上传文件）。想从源码构建：克隆本仓库后
+`docker compose up -d --build`。HTTPS 反向代理、备份恢复与升级见
+[DEPLOYMENT.zh-CN.md](DEPLOYMENT.zh-CN.md)。
 
 ## 配置
 
