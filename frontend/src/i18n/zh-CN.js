@@ -39,6 +39,7 @@ export default {
   "errors.admin_unconfigured": "未配置主持人密码（ADMIN_PASSWORD）",
   "errors.chunks_missing": "上传分片不完整，请重试",
   "errors.too_many_uploads": "未完成的上传过多，请稍后再试",
+  "errors.session_busy": "上传正在完成处理，请稍候重试",
   "failure.image_decode_failed": "图片解码失败",
   "failure.image_processing_failed": "图片处理失败",
   "failure.video_transcode_failed": "视频转码失败",

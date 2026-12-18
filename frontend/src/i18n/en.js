@@ -39,6 +39,7 @@ export default {
   "errors.admin_unconfigured": "Host password (ADMIN_PASSWORD) is not configured.",
   "errors.chunks_missing": "Upload chunks are incomplete. Please try again.",
   "errors.too_many_uploads": "Too many unfinished uploads. Please try again later.",
+  "errors.session_busy": "This upload is finishing in another request. Please retry shortly.",
   "failure.image_decode_failed": "Image decode failed",
   "failure.image_processing_failed": "Image processing failed",
   "failure.video_transcode_failed": "Video transcoding failed",

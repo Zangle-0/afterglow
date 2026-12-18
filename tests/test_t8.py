@@ -7,12 +7,15 @@ from __future__ import annotations
 import io
 import ipaddress
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from afterglow import sessions
 from afterglow.config import ConfigurationError, Settings
 from afterglow.db import Database
 from afterglow.main import create_app
@@ -325,6 +328,109 @@ def test_h3_init_declared_limit_splits_by_extension(monkeypatch, tmp_path):
         assert photo.json()["error"]["code"] == "file_too_large"
         video = _init(client, event_id, "clip.mp4", two_mb)
         assert video.status_code == 201
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def test_h4_concurrent_complete_has_single_upload(monkeypatch, tmp_path):
+    client, settings, app, event_id = _client_and_event(
+        monkeypatch, tmp_path, name="Concurrent Complete"
+    )
+    try:
+        payload = _jpeg_payload()
+        init = _init(client, event_id, "race.jpg", len(payload))
+        assert init.status_code == 201
+        session_id = init.json()["session_id"]
+        put = client.put(
+            f"/api/v1/events/{event_id}/uploads/{session_id}/chunks/0",
+            content=payload,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert put.status_code == 200
+        db = Database(settings.db_path)
+        original_claim = db.claim_session_complete
+        barrier = threading.Barrier(2)
+
+        def synchronized_claim(*args, **kwargs):
+            barrier.wait(timeout=10)
+            return original_claim(*args, **kwargs)
+
+        monkeypatch.setattr(db, "claim_session_complete", synchronized_claim)
+
+        def complete_once():
+            thread_client = TestClient(app)
+            return thread_client.post(
+                f"/api/v1/events/{event_id}/uploads/{session_id}/complete"
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: complete_once(), range(2)))
+        codes = sorted(r.status_code for r in responses)
+        assert codes[0] == 201
+        assert all(code in (201, 409) for code in codes)
+        busy = [r for r in responses if r.status_code == 409]
+        for response in busy:
+            assert response.json()["error"]["code"] == "session_busy"
+        created_ids = {
+            r.json()["id"] for r in responses if r.status_code == 201
+        }
+        assert len(created_ids) == 1
+        rows = [
+            row
+            for row in db.list_uploads(event_id)
+            if row["original_filename"] == "race.jpg"
+        ]
+        assert len(rows) == 1
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def test_h4_completing_busy_and_startup_recovery(monkeypatch, tmp_path):
+    client, settings, app, event_id = _client_and_event(
+        monkeypatch, tmp_path, name="Recover Complete"
+    )
+    try:
+        payload = _jpeg_payload()
+        init = _init(client, event_id, "recover.jpg", len(payload))
+        assert init.status_code == 201
+        session_id = init.json()["session_id"]
+        put = client.put(
+            f"/api/v1/events/{event_id}/uploads/{session_id}/chunks/0",
+            content=payload,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert put.status_code == 200
+        db = Database(settings.db_path)
+        db.set_session_state(session_id, "completing")
+        busy = client.post(
+            f"/api/v1/events/{event_id}/uploads/{session_id}/complete"
+        )
+        assert busy.status_code == 409
+        assert busy.json()["error"]["code"] == "session_busy"
+        temp = (
+            sessions.partial_dir(settings.upload_dir, event_id, session_id)
+            / ".assembled-deadbeef.tmp"
+        )
+        temp.write_bytes(b"partial")
+        result = sessions.sweep_expired_sessions(db, settings.upload_dir)
+        assert result["recovered"] >= 1
+        assert (
+            db.get_upload_session(event_id, session_id)["state"] == "open"
+        )
+        assert not temp.exists()
+        done = client.post(
+            f"/api/v1/events/{event_id}/uploads/{session_id}/complete"
+        )
+        assert done.status_code == 201
+        repeat = client.post(
+            f"/api/v1/events/{event_id}/uploads/{session_id}/complete"
+        )
+        assert repeat.status_code == 201
+        assert repeat.json()["id"] == done.json()["id"]
     finally:
         app.state.worker.stop()
         if getattr(app.state.worker, "_thread", None):

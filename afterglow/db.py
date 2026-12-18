@@ -191,6 +191,7 @@ UPLOAD_TASK_DONE = "done"
 UPLOAD_TASK_FAILED = "failed"
 
 SESSION_OPEN = "open"
+SESSION_COMPLETING = "completing"
 SESSION_COMPLETED = "completed"
 SESSION_ABORTED = "aborted"
 SESSION_EXPIRED = "expired"
@@ -1032,6 +1033,16 @@ class Database:
                 "UPDATE upload_sessions SET state = ? WHERE id = ?",
                 (state, session_id),
             )
+
+    def claim_session_complete(self, event_id: str, session_id: str) -> bool:
+        """Atomically move one open session to completing."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE upload_sessions SET state = ?"
+                " WHERE id = ? AND event_id = ? AND state = ?",
+                (SESSION_COMPLETING, session_id, event_id, SESSION_OPEN),
+            )
+            return cursor.rowcount == 1
 
     def complete_upload_session(self, session_id: str, upload_id: int) -> None:
         with self._connect() as conn:

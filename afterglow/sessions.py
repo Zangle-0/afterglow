@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .db import (
     SESSION_ABORTED,
+    SESSION_COMPLETING,
     SESSION_EXPIRED,
     SESSION_OPEN,
     Database,
@@ -105,6 +106,19 @@ def write_chunk(
     return received_chunks(data_dir, event_id, session_id)
 
 
+def cleanup_assembled_temp(
+    data_dir: Path, event_id: str, session_id: str
+) -> None:
+    directory = partial_dir(data_dir, event_id, session_id)
+    if not directory.is_dir():
+        return
+    for path in directory.glob(".assembled-*.tmp"):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def cleanup_partial(data_dir: Path, event_id: str, session_id: str) -> None:
     directory = partial_dir(data_dir, event_id, session_id)
     shutil.rmtree(directory, ignore_errors=True)
@@ -131,10 +145,11 @@ def expire_session(db: Database, data_dir: Path, session: dict) -> None:
 def abort_event_sessions(db: Database, data_dir: Path, event_id: str) -> int:
     """Host closed uploads: abort every unfinished session for the event."""
     aborted = 0
-    for session in db.list_sessions(event_id=event_id, state=SESSION_OPEN):
-        db.set_session_state(session["id"], SESSION_ABORTED)
-        cleanup_partial(data_dir, event_id, session["id"])
-        aborted += 1
+    for state in (SESSION_OPEN, SESSION_COMPLETING):
+        for session in db.list_sessions(event_id=event_id, state=state):
+            db.set_session_state(session["id"], SESSION_ABORTED)
+            cleanup_partial(data_dir, event_id, session["id"])
+            aborted += 1
     return aborted
 
 
@@ -144,19 +159,34 @@ def sweep_expired_sessions(
     now: datetime | None = None,
     *,
     event_id: str | None = None,
+    recover_completing: bool = True,
 ) -> dict:
     """Expire timed-out open sessions and remove orphan partial dirs."""
     current = now or utc_now()
     expired_ids: list[str] = []
+    recovered_ids: list[str] = []
+    if recover_completing:
+        for session in db.list_sessions(
+            state=SESSION_COMPLETING, event_id=event_id
+        ):
+            db.set_session_state(session["id"], SESSION_OPEN)
+            cleanup_assembled_temp(
+                data_dir, session["event_id"], session["id"]
+            )
+            recovered_ids.append(session["id"])
     for session in db.list_sessions(state=SESSION_OPEN, event_id=event_id):
         if session_expired(session, current):
             db.set_session_state(session["id"], SESSION_EXPIRED)
             cleanup_partial(data_dir, session["event_id"], session["id"])
             expired_ids.append(session["id"])
 
-    # Remove partial directories that no longer belong to an open session
-    # (for example leftovers after a crash between assemble and cleanup).
-    open_ids = {s["id"] for s in db.list_sessions(state=SESSION_OPEN)}
+    # Remove partial directories that no longer belong to an unfinished
+    # session (for example leftovers after a crash between assemble and cleanup).
+    active_ids = {
+        s["id"]
+        for state in (SESSION_OPEN, SESSION_COMPLETING)
+        for s in db.list_sessions(state=state)
+    }
     events_root = data_dir / "events"
     if event_id is not None:
         candidate_dirs = (
@@ -169,14 +199,19 @@ def sweep_expired_sessions(
         if not partial_root.is_dir():
             continue
         for session_dir in list(partial_root.iterdir()):
-            if session_dir.is_dir() and session_dir.name not in open_ids:
+            if session_dir.is_dir() and session_dir.name not in active_ids:
                 shutil.rmtree(session_dir, ignore_errors=True)
         try:
             if not any(partial_root.iterdir()):
                 partial_root.rmdir()
         except OSError:
             pass
-    return {"expired": len(expired_ids), "session_ids": expired_ids}
+    return {
+        "expired": len(expired_ids),
+        "session_ids": expired_ids,
+        "recovered": len(recovered_ids),
+        "recovered_ids": recovered_ids,
+    }
 
 
 def new_expiry(now: datetime | None = None) -> str:

@@ -28,6 +28,7 @@ from .db import (
     MESSAGE_DELETED,
     SESSION_ABORTED,
     SESSION_COMPLETED,
+    SESSION_COMPLETING,
     SESSION_OPEN,
     STATUS_ACTIVE,
     STATUS_DELETED,
@@ -1187,7 +1188,10 @@ def register_api_routes(
             )
         # Expire old sessions first so they do not hold quota.
         sessions.sweep_expired_sessions(
-            db, settings.upload_dir, event_id=event_id
+            db,
+            settings.upload_dir,
+            event_id=event_id,
+            recover_completing=False,
         )
         open_sessions = [
             row
@@ -1309,8 +1313,9 @@ def register_api_routes(
         session = db.get_upload_session(event_id, session_id)
         if session is None:
             return api_error(404, "not_found", "Not found.")
-        if session["state"] == SESSION_COMPLETED:
-            upload_id = session.get("upload_id")
+
+        def completed_upload_response(row: dict):
+            upload_id = row.get("upload_id")
             upload = db.get_upload(upload_id) if upload_id is not None else None
             if upload is not None and upload["event_id"] == event_id:
                 return JSONResponse(
@@ -1318,6 +1323,15 @@ def register_api_routes(
                 )
             return api_error(
                 409, "session_closed", "This upload session is closed."
+            )
+
+        if session["state"] == SESSION_COMPLETED:
+            return completed_upload_response(session)
+        if session["state"] == SESSION_COMPLETING:
+            return api_error(
+                409,
+                "session_busy",
+                "Upload completion is already in progress.",
             )
         if session["state"] != SESSION_OPEN:
             return api_error(
@@ -1347,9 +1361,30 @@ def register_api_routes(
                 missing_chunks=missing,
             )
 
+        if not db.claim_session_complete(event_id, session_id):
+            latest = db.get_upload_session(event_id, session_id)
+            if latest is None:
+                return api_error(404, "not_found", "Not found.")
+            if latest["state"] == SESSION_COMPLETED:
+                return completed_upload_response(latest)
+            if latest["state"] == SESSION_COMPLETING:
+                return api_error(
+                    409,
+                    "session_busy",
+                    "Upload completion is already in progress.",
+                )
+            return api_error(
+                409, "session_closed", "This upload session is closed."
+            )
+
         def abort_session() -> None:
             db.set_session_state(session_id, SESSION_ABORTED)
             sessions.cleanup_partial(settings.upload_dir, event_id, session_id)
+
+        def release_session() -> None:
+            current = db.get_upload_session(event_id, session_id)
+            if current is not None and current["state"] == SESSION_COMPLETING:
+                db.set_session_state(session_id, SESSION_OPEN)
 
         directory = sessions.partial_dir(settings.upload_dir, event_id, session_id)
         assembled = directory / f".assembled-{session_id[:8]}.tmp"
@@ -1368,6 +1403,7 @@ def register_api_routes(
                         digest.update(data)
                         size += len(data)
             except OSError:
+                release_session()
                 return api_error(
                     503,
                     "storage_unavailable",
@@ -1385,6 +1421,7 @@ def register_api_routes(
                 with assembled.open("rb") as handle:
                     header = handle.read(16)
             except OSError:
+                release_session()
                 return api_error(
                     503,
                     "storage_unavailable",
@@ -1400,6 +1437,7 @@ def register_api_routes(
                 )
             if kind == "video":
                 if video_module.missing_media_tools():
+                    release_session()
                     return api_error(
                         503,
                         "ffmpeg_unavailable",
@@ -1443,6 +1481,7 @@ def register_api_routes(
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 os.replace(assembled, final_path)
             except OSError:
+                release_session()
                 return api_error(
                     503,
                     "storage_unavailable",
@@ -1467,6 +1506,9 @@ def register_api_routes(
             payload = serialize_upload(db, upload)
             worker.enqueue(upload_id, f"{upload_kind}_pipeline")
             return JSONResponse(payload, status_code=201)
+        except Exception:
+            release_session()
+            raise
         finally:
             try:
                 assembled.unlink(missing_ok=True)

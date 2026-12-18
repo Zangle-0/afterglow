@@ -16,6 +16,7 @@ function retryDelay(retryIndex) {
 }
 
 function isRetryable(err) {
+  if (err && err.code === "session_busy") return true;
   const status = err && err.status !== undefined ? err.status : 0;
   return status === 0 || status >= 500 || status === 408 || status === 429;
 }
