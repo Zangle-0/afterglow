@@ -138,3 +138,7 @@ pytest -q
 ## 许可证
 
 本项目自有代码为 Apache-2.0（见 `LICENSE`）。源自 [Fussel](https://github.com/cbenning/fussel) 的部分保留 MIT 许可（见 `LICENSE-MIT` 与 `NOTICE`）。
+
+---
+
+追忆 Afterglow 是 [Zangle Lab](https://lab.zangle.fun/) 的项目——小软件，诚实标注。

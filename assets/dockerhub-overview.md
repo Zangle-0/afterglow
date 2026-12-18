@@ -129,3 +129,7 @@ its first hop.
 Afterglow's own code is Apache-2.0. The vendored metadata-privacy
 package is derived from [Fussel](https://github.com/cbenning/fussel)
 (MIT) and keeps its MIT notice; see `NOTICE` in the repository.
+
+---
+
+Afterglow is a [Zangle Lab](https://lab.zangle.fun/) project — small software, made honestly.

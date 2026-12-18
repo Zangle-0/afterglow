@@ -168,3 +168,7 @@ changes (CI enforces this). API contract: `docs/` in the working tree
 Apache-2.0 for this project's own code (see `LICENSE`). Portions
 derived from [Fussel](https://github.com/cbenning/fussel) remain under
 the MIT License (see `LICENSE-MIT` and `NOTICE`).
+
+---
+
+Afterglow is a [Zangle Lab](https://lab.zangle.fun/) project — small software, made honestly.
