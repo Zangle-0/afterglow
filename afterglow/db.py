@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS uploads (
     task_state        TEXT NOT NULL DEFAULT 'done',
     featured          INTEGER NOT NULL DEFAULT 0,
     ready_at          TEXT,
-    motion_path       TEXT
+    motion_path       TEXT,
+    like_count        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS variants (

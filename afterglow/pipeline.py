@@ -50,7 +50,7 @@ MEDIUM_MAX_EDGE = 1280
 THUMB_MAX_EDGE = 480
 VARIANT_JPEG_QUALITY = 80
 HEIC_JPEG_QUALITY = 92
-LIVE_PAIR_WINDOW_SECONDS = 600
+LIVE_PAIR_WINDOW_SECONDS = 10
 
 FAILURE_CODES = frozenset(
     {
@@ -474,13 +474,23 @@ def _process_photo_bytes(
 
 
 def _created_timestamp(value: str) -> float | None:
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
     try:
-        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=timezone.utc
-        ).timestamp()
+        return (
+            datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+            .replace(tzinfo=timezone.utc)
+            .timestamp()
+        )
     except (TypeError, ValueError):
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
         except Exception:
             return None
 
@@ -489,8 +499,45 @@ def _stem(filename: str) -> str:
     return Path(filename).stem.casefold()
 
 
-def _find_partner(db: Database, upload: dict, *, want: str) -> dict | None:
-    current_ts = _created_timestamp(upload.get("created_at", ""))
+def _upload_capture_timestamp(upload: dict, upload_dir: Path) -> float | None:
+    """Best-effort capture time: stored taken_at, EXIF, container, upload time."""
+    stored = upload.get("taken_at")
+    if stored:
+        timestamp = _created_timestamp(stored)
+        if timestamp is not None:
+            return timestamp
+    try:
+        path = upload_dir / upload["stored_path"]
+        data = path.read_bytes()
+    except (OSError, KeyError, TypeError):
+        data = None
+        path = None
+    if data is not None:
+        kind = detect_kind(data[:16])
+        if kind in ("jpeg", "png", "heic"):
+            try:
+                image = _open_image(data)
+                taken_at = _extract_taken_at(image)
+                timestamp = _created_timestamp(taken_at or "")
+                if timestamp is not None:
+                    return timestamp
+            except Exception:
+                pass
+        elif kind == "video" and path is not None:
+            try:
+                info = video_module.probe_video(path)
+                timestamp = _created_timestamp(info.get("taken_at") or "")
+                if timestamp is not None:
+                    return timestamp
+            except Exception:
+                pass
+    return _created_timestamp(upload.get("created_at", ""))
+
+
+def _find_partner(
+    db: Database, upload_dir: Path, upload: dict, *, want: str
+) -> dict | None:
+    current_ts = _upload_capture_timestamp(upload, upload_dir)
     if current_ts is None:
         return None
     stem = _stem(upload.get("original_filename", ""))
@@ -510,7 +557,7 @@ def _find_partner(db: Database, upload: dict, *, want: str) -> dict | None:
             continue
         if _stem(candidate.get("original_filename", "")) != stem:
             continue
-        other_ts = _created_timestamp(candidate.get("created_at", ""))
+        other_ts = _upload_capture_timestamp(candidate, upload_dir)
         if other_ts is None or abs(current_ts - other_ts) > LIVE_PAIR_WINDOW_SECONDS:
             continue
         return candidate
@@ -921,7 +968,7 @@ def process_upload(
         )
 
     # F-3 iPhone pairing: photo arrives after an unpaired MOV.
-    video_partner = _find_partner(db, upload, want="video")
+    video_partner = _find_partner(db, upload_dir, upload, want="video")
     if video_partner is not None and (
         upload_dir / video_partner["stored_path"]
     ).is_file():
@@ -1060,7 +1107,7 @@ def _process_video(
         return {"status": upload["status"], "skipped": True}
 
     # F-3 iPhone pairing: MOV first, then a matching photo already/also uploaded.
-    photo_partner = _find_partner(db, upload, want="photo")
+    photo_partner = _find_partner(db, upload_dir, upload, want="photo")
     if photo_partner is not None:
         return _merge_video_into_photo(
             db, upload_dir, photo_partner, upload, sweep_after=sweep_after

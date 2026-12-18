@@ -430,6 +430,7 @@ export default function UploadPanel({
           />
         </div>
       </div>
+      <p className="upload-live-hint small-note">{t("upload.iphoneLiveHint")}</p>
 
       {ordered.length ? (
         <ul className="queue" aria-label={t("upload.queueAria")}>
