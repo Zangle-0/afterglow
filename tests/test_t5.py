@@ -77,21 +77,27 @@ def test_release_workflow_reuses_ci_and_publishes_multi_arch():
         encoding="utf-8"
     )
     assert 'tags:' in release and '"v*"' in release
+    assert "workflow_dispatch:" in release
     assert "uses: ./.github/workflows/ci.yml" in release
     assert "needs: ci" in release
     assert "packages: write" in release
     assert "ghcr.io" in release
-    assert "docker/setup-qemu-action" in release
+    # Native per-arch runners (no QEMU emulation), one build pushes by
+    # digest to every registry, then a merge job assembles manifests.
+    assert "docker/setup-qemu-action" not in release
+    assert "ubuntu-24.04-arm" in release
+    assert "linux/amd64" in release and "linux/arm64" in release
     assert "docker/setup-buildx-action" in release
     assert "docker/build-push-action" in release
-    assert "linux/amd64,linux/arm64" in release
-    assert "type=semver,pattern={{version}}" in release
-    assert "type=raw,value=latest" in release
+    assert "push-by-digest=true" in release
+    assert "docker.io/zangle/afterglow" in release
+    assert "imagetools create" in release
+    assert "imagetools inspect" in release
+    assert "needs: build" in release
     # Release CI runs before the image build.
     ci_pos = release.index("uses: ./.github/workflows/ci.yml")
     build_pos = release.index("uses: docker/build-push-action")
     assert ci_pos < build_pos
-    assert "push: true" in release
 
 
 def _find_bash():
