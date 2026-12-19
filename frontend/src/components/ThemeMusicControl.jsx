@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   adminDeleteThemeMusic,
   adminListThemeMusic,
@@ -6,14 +6,15 @@ import {
 } from "../api.js";
 import { formatBytes, formatDuration, errorMessage } from "../utils.js";
 import { useI18n } from "../i18n/index.jsx";
+import { THEME_LABEL_KEYS, normalizeTheme } from "../themes.js";
 
 export default function ThemeMusicControl({ theme, onChanged }) {
   const { t } = useI18n();
+  const activeTheme = normalizeTheme(theme);
   const [statuses, setStatuses] = useState({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const inputRef = useRef(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -32,7 +33,13 @@ export default function ThemeMusicControl({ theme, onChanged }) {
     load();
   }, [load]);
 
-  const music = statuses[theme] || null;
+  const music = statuses[activeTheme] || null;
+  const themeName = t(THEME_LABEL_KEYS[activeTheme]);
+  const statusText = loading
+    ? t("common.loading")
+    : music
+      ? `${music.original_name} · ${formatDuration(music.duration_sec)} · ${formatBytes(music.size_bytes)}`
+      : t("themeMusic.unset");
 
   const handleUpload = async (event) => {
     const file = event.target.files && event.target.files[0];
@@ -41,8 +48,8 @@ export default function ThemeMusicControl({ theme, onChanged }) {
     setBusy(true);
     setError("");
     try {
-      const updated = await adminUploadThemeMusic(theme, file);
-      setStatuses((previous) => ({ ...previous, [theme]: updated }));
+      const updated = await adminUploadThemeMusic(activeTheme, file);
+      setStatuses((previous) => ({ ...previous, [activeTheme]: updated }));
       onChanged?.();
     } catch (err) {
       setError(errorMessage(t, err));
@@ -55,8 +62,8 @@ export default function ThemeMusicControl({ theme, onChanged }) {
     setBusy(true);
     setError("");
     try {
-      await adminDeleteThemeMusic(theme);
-      setStatuses((previous) => ({ ...previous, [theme]: null }));
+      await adminDeleteThemeMusic(activeTheme);
+      setStatuses((previous) => ({ ...previous, [activeTheme]: null }));
       onChanged?.();
     } catch (err) {
       setError(errorMessage(t, err));
@@ -66,49 +73,47 @@ export default function ThemeMusicControl({ theme, onChanged }) {
   };
 
   return (
-    <div className="theme-music-control" data-theme-music={theme}>
-      <div className="theme-music-status">
-        <span className="theme-music-label">{t("themeMusic.label")}</span>
-        {loading ? (
-          <span className="muted small-note">{t("common.loading")}</span>
-        ) : music ? (
-          <span className="theme-music-file">
-            {music.original_name} · {formatDuration(music.duration_sec)} · {formatBytes(music.size_bytes)}
-          </span>
-        ) : (
-          <span className="muted">{t("themeMusic.unset")}</span>
-        )}
+    <div className="theme-music-control" data-theme-music={activeTheme}>
+      <div className="theme-music-row">
+        <div className="theme-music-info">
+          <div className="theme-music-title">
+            {t("themeMusic.forTheme", { theme: themeName })}
+            {" · "}
+            <span className={music ? "theme-music-file" : "theme-music-unset"}>
+              {statusText}
+            </span>
+          </div>
+          <div className="theme-music-note">
+            {t("themeMusic.applyNote")} · {t("themeMusic.copyrightNote")}
+          </div>
+        </div>
+        <div className="theme-music-actions">
+          <label className={`btn btn-ghost btn-small theme-music-upload ${busy ? "disabled" : ""}`}>
+            <input
+              type="file"
+              accept=".mp3,.m4a,audio/mpeg,audio/mp4"
+              onChange={handleUpload}
+              disabled={busy}
+            />
+            {busy
+              ? t("themeMusic.working")
+              : music
+                ? t("themeMusic.replace")
+                : t("themeMusic.upload")}
+          </label>
+          {music ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-small theme-music-remove"
+              onClick={handleDelete}
+              disabled={busy}
+            >
+              {t("themeMusic.remove")}
+            </button>
+          ) : null}
+        </div>
       </div>
-      <div className="theme-music-actions">
-        <label className={`btn btn-ghost btn-small theme-music-upload ${busy ? "disabled" : ""}`}>
-          <input
-            ref={inputRef}
-            type="file"
-            accept=".mp3,.m4a,audio/mpeg,audio/mp4"
-            onChange={handleUpload}
-            disabled={busy}
-          />
-          {busy
-            ? t("themeMusic.working")
-            : music
-              ? t("themeMusic.replace")
-              : t("themeMusic.upload")}
-        </label>
-        {music ? (
-          <button
-            type="button"
-            className="btn btn-ghost btn-small theme-music-remove"
-            onClick={handleDelete}
-            disabled={busy}
-          >
-            {t("themeMusic.remove")}
-          </button>
-        ) : null}
-      </div>
-      <p className="small-note theme-music-note">
-        {t("themeMusic.globalNote")} · {t("themeMusic.copyrightNote")}
-      </p>
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {error ? <p className="form-error theme-music-error" role="alert">{error}</p> : null}
     </div>
   );
 }

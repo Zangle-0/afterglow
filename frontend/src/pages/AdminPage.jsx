@@ -28,6 +28,7 @@ import HealthBanner from "../components/HealthBanner.jsx";
 import QrCode from "../components/QrCode.jsx";
 import StoragePanel from "../components/StoragePanel.jsx";
 import ThemeMusicControl from "../components/ThemeMusicControl.jsx";
+import ThemePicker from "../components/ThemePicker.jsx";
 import { useToast } from "../components/Toast.jsx";
 import {
   IconArchive,
@@ -61,7 +62,7 @@ import {
   initials,
   mediaFor,
 } from "../utils.js";
-import { applyTheme, THEME_IDS, THEME_LABEL_KEYS } from "../themes.js";
+import { applyTheme } from "../themes.js";
 
 function LoginView({ onLogin, error, pending }) {
   const { t } = useI18n();
@@ -203,79 +204,99 @@ function EventListView({
       </div>
 
       <div className="panel create-panel" id="create-event">
-        <h2>{t("admin.newEventTitle")}</h2>
-        <p className="pd">{t("admin.newEventLead")}</p>
+        <div className="create-head">
+          <h2>{t("admin.newEventTitle")}</h2>
+          <p className="pd">{t("admin.newEventLead")}</p>
+        </div>
         <form className="create-form" onSubmit={submit}>
-          <div className="field">
-            <label htmlFor="event-name">{t("admin.nameLabel")}</label>
-            <input
-              id="event-name"
-              type="text"
-              maxLength={120}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder={t("admin.namePlaceholder")}
-              required
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="event-passcode">{t("admin.passcodeLabel")}</label>
-            <input
-              id="event-passcode"
-              type="text"
-              maxLength={64}
-              value={passcode}
-              onChange={(event) => setPasscode(event.target.value)}
-              placeholder={t("admin.passcodePlaceholder")}
-              autoComplete="off"
-            />
-          </div>
-          <div className="field create-strip-field">
-            <label htmlFor="event-strip-metadata">{t("admin.stripLabel")}</label>
-            <label className="check-row" htmlFor="event-strip-metadata">
-              <input
-                id="event-strip-metadata"
-                type="checkbox"
-                checked={stripMetadata}
-                onChange={(event) => setStripMetadata(event.target.checked)}
-              />
-              <span>{t("admin.stripOnDefault")}</span>
-            </label>
-            <span className="muted small-note">{t("admin.stripImmutable")}</span>
-          </div>
-          <div className="field">
-            <label htmlFor="event-theme">{t("admin.themeLabel")}</label>
-            <select
-              id="event-theme"
-              value={theme}
-              onChange={(event) => setTheme(event.target.value)}
-            >
-              {THEME_IDS.map((id) => (
-                <option key={id} value={id}>
-                  {t(THEME_LABEL_KEYS[id])}
-                </option>
-              ))}
-            </select>
-            <span className="muted small-note">{t("admin.themeLead")}</span>
-          </div>
-          <div className="field create-strip-field">
-            <label className="check-row" htmlFor="create-bgm-enabled">
-              <input
-                id="create-bgm-enabled"
-                type="checkbox"
-                checked={bgmEnabled}
-                onChange={(event) => setBgmEnabled(event.target.checked)}
-              />
-              <span>{t("admin.bgmLabel")}</span>
-            </label>
-            <span className="muted small-note">{t("admin.bgmHint")}</span>
-          </div>
-          <ThemeMusicControl theme={theme} />
+          <section className="form-group" aria-labelledby="create-group-basic">
+            <h3 className="form-group-title" id="create-group-basic">
+              {t("admin.groupBasic")}
+            </h3>
+            <div className="create-basic-grid">
+              <div className="field">
+                <label htmlFor="event-name">{t("admin.nameLabel")}</label>
+                <input
+                  id="event-name"
+                  type="text"
+                  maxLength={120}
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder={t("admin.namePlaceholder")}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="event-passcode">{t("admin.passcodeLabel")}</label>
+                <input
+                  id="event-passcode"
+                  type="text"
+                  maxLength={64}
+                  value={passcode}
+                  onChange={(event) => setPasscode(event.target.value)}
+                  placeholder={t("admin.passcodePlaceholder")}
+                  autoComplete="off"
+                />
+              </div>
+            </div>
+          </section>
+
+          <section className="form-group" aria-labelledby="create-group-theme">
+            <h3 className="form-group-title" id="create-group-theme">
+              {t("admin.groupTheme")}
+            </h3>
+            <ThemePicker value={theme} onChange={setTheme} />
+            <ThemeMusicControl theme={theme} />
+          </section>
+
+          <section className="form-group" aria-labelledby="create-group-privacy">
+            <h3 className="form-group-title" id="create-group-privacy">
+              {t("admin.groupPrivacy")}
+            </h3>
+            <div className="toggle-list">
+              <div className="toggle-row">
+                <div className="ti">
+                  <div className="tt">{t("admin.stripLabel")}</div>
+                  <div className="td">{t("admin.stripImmutable")}</div>
+                </div>
+                <button
+                  type="button"
+                  id="event-strip-metadata"
+                  role="switch"
+                  aria-checked={stripMetadata}
+                  aria-label={t("admin.stripLabel")}
+                  className={`sw ${stripMetadata ? "on" : ""}`}
+                  onClick={() => setStripMetadata((value) => !value)}
+                >
+                  <span className="visually-hidden">{t("admin.stripLabel")}</span>
+                </button>
+              </div>
+              <div className="toggle-row">
+                <div className="ti">
+                  <div className="tt">{t("admin.bgmLabel")}</div>
+                  <div className="td">{t("admin.bgmHint")}</div>
+                </div>
+                <button
+                  type="button"
+                  id="create-bgm-enabled"
+                  role="switch"
+                  aria-checked={bgmEnabled}
+                  aria-label={t("admin.bgmLabel")}
+                  className={`sw ${bgmEnabled ? "on" : ""}`}
+                  onClick={() => setBgmEnabled((value) => !value)}
+                >
+                  <span className="visually-hidden">{t("admin.bgmLabel")}</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
           <div className="create-actions">
-            <button type="submit" className="btn btn-main" disabled={creating}>
+            <button type="submit" className="btn btn-main create-submit" disabled={creating}>
               {creating ? t("admin.creating") : t("admin.create")}
             </button>
             {createError ? <span className="form-error" role="alert">{createError}</span> : null}
+            <p className="create-note small-note">{t("admin.createNote")}</p>
           </div>
         </form>
       </div>
@@ -1206,58 +1227,58 @@ function EventDetailView({
               </span>
             </button>
           </div>
-          <div className="switch-row">
-            <div className="st">
-              <b>{t("admin.strippingTitle")}</b>
-              <span>
-                {detail.strip_metadata ? t("admin.strippingOn") : t("admin.strippingOff")}
-                {t("admin.strippingImmutableSuffix")}
-              </span>
-            </div>
-            <span className={`pill ${detail.strip_metadata ? "ok" : "muted"}`}>
-              {detail.strip_metadata ? t("admin.on") : t("admin.off")}
-            </span>
-          </div>
-          <div className="switch-row theme-row">
-            <div className="st">
-              <label htmlFor="detail-theme"><b>{t("admin.themeLabel")}</b></label>
-              <span>{t("admin.themeLead")}</span>
-            </div>
-            <select
-              id="detail-theme"
+          <div className="settings-form-group">
+            <h3 className="form-group-title">{t("admin.groupTheme")}</h3>
+            <p className="pd small-note settings-group-lead">{t("admin.themeMusicLead")}</p>
+            <ThemePicker
               value={detail.theme || "afterglow"}
-              onChange={(event) => handlePatchSettings({ theme: event.target.value })}
+              onChange={(nextTheme) => handlePatchSettings({ theme: nextTheme })}
               disabled={settingsBusy}
-            >
-              {THEME_IDS.map((id) => (
-                <option key={id} value={id}>
-                  {t(THEME_LABEL_KEYS[id])}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="switch-row">
-            <div className="st">
-              <b>{t("admin.bgmLabel")}</b>
-              <span>{t("admin.bgmHint")}</span>
-            </div>
-            <button
-              type="button"
-              className={`sw ${detail.bgm_enabled !== false ? "on" : ""}`}
-              onClick={() =>
-                handlePatchSettings({ bgm_enabled: detail.bgm_enabled === false })
-              }
-              disabled={settingsBusy}
-              aria-label={t("admin.bgmLabel")}
-              aria-pressed={detail.bgm_enabled !== false}
-            >
-              <span className="visually-hidden">{t("admin.bgmLabel")}</span>
-            </button>
-          </div>
-          <div className="detail-theme-music">
-            <b>{t("admin.themeMusicTitle")}</b>
-            <p className="pd small-note">{t("admin.themeMusicLead")}</p>
+            />
             <ThemeMusicControl theme={detail.theme || "afterglow"} />
+          </div>
+          <div className="settings-form-group">
+            <h3 className="form-group-title">{t("admin.groupPrivacy")}</h3>
+            <div className="toggle-list">
+              <div className="toggle-row">
+                <div className="ti">
+                  <div className="tt">{t("admin.stripLabel")}</div>
+                  <div className="td">
+                    {detail.strip_metadata ? t("admin.strippingOn") : t("admin.strippingOff")}
+                    {t("admin.strippingImmutableSuffix")}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(detail.strip_metadata)}
+                  aria-label={t("admin.stripLabel")}
+                  className={`sw ${detail.strip_metadata ? "on" : ""}`}
+                  disabled
+                >
+                  <span className="visually-hidden">{t("admin.stripLabel")}</span>
+                </button>
+              </div>
+              <div className="toggle-row">
+                <div className="ti">
+                  <div className="tt">{t("admin.bgmLabel")}</div>
+                  <div className="td">{t("admin.bgmHint")}</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={detail.bgm_enabled !== false}
+                  aria-label={t("admin.bgmLabel")}
+                  className={`sw ${detail.bgm_enabled !== false ? "on" : ""}`}
+                  onClick={() =>
+                    handlePatchSettings({ bgm_enabled: detail.bgm_enabled === false })
+                  }
+                  disabled={settingsBusy}
+                >
+                  <span className="visually-hidden">{t("admin.bgmLabel")}</span>
+                </button>
+              </div>
+            </div>
           </div>
           <div className="settings-links">
             <button

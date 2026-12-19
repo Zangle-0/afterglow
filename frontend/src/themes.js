@@ -9,6 +9,14 @@ export const THEME_LABEL_KEYS = {
   annual: "theme.annual",
 };
 
+export const THEME_DESC_KEYS = {
+  afterglow: "theme.afterglowDesc",
+  party: "theme.partyDesc",
+  birthday: "theme.birthdayDesc",
+  wedding: "theme.weddingDesc",
+  annual: "theme.annualDesc",
+};
+
 export function normalizeTheme(value) {
   return THEME_IDS.includes(value) ? value : DEFAULT_THEME;
 }

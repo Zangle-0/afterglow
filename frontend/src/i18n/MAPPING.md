@@ -1,129 +1,133 @@
 # T10 i18n key mapping
 
-共 433 条键（`zh-CN.js` 与 `en.js` 键集一致）；位置为首次引用文件与行号。
+共 444 条键（`zh-CN.js` 与 `en.js` 键集一致）；位置为首次引用文件与行号。
 
 | 键 | 中文 | 英文 | 文件位置 |
 |---|---|---|---|
-| `admin.allEvents` | 全部活动 | All events | `pages/AdminPage.jsx:292` |
-| `admin.archive` | 归档活动 | Archive event | `pages/AdminPage.jsx:1201` |
-| `admin.archiveDone` | 已归档活动，上传与留言已关闭；已有内容仍可浏览 | Event archived. Uploads and messages are closed; existing content remains readable. | `pages/AdminPage.jsx:875` |
-| `admin.archiveOff` | 归档后活动转为只读：关闭上传与留言，已有内容仍可浏览；随时可取消归档。 | Archiving makes the event read-only: uploads and messages close, existing content stays readable, and you can unarchive anytime. | `pages/AdminPage.jsx:1193` |
-| `admin.archiveOn` | 已归档：活动只读，上传与留言入口关闭；取消归档后恢复可写。 | Archived: the event is read-only; uploads and messages are closed. Unarchive to make it writable again. | `pages/AdminPage.jsx:1193` |
-| `admin.archiveSwitchTitle` | 归档活动 | Archive event | `pages/AdminPage.jsx:1191` |
-| `admin.archived` | 已归档 | Archived | `pages/AdminPage.jsx:349` |
-| `admin.archivedBannerBody` | 上传与留言已关闭，已有画廊、留言与大屏保持可读；取消归档可恢复可写状态。 | Uploads and messages are closed. The gallery, messages and big screen remain readable; unarchive to make the event writable again. | `pages/AdminPage.jsx:1137` |
-| `admin.archivedBannerTitle` | 活动已归档 | Event archived | `pages/AdminPage.jsx:1136` |
-| `admin.backListAria` | 返回活动列表 | Back to events | `pages/AdminPage.jsx:1753` |
-| `admin.backToList` | 返回活动列表 | Back to events | `pages/AdminPage.jsx:1034` |
-| `admin.backToListShort` | ← 活动列表 | ← Events | `pages/AdminPage.jsx:1073` |
-| `admin.bgmHint` | 默认开启；即使选了主题也可以关闭背景音乐。 | On by default; you can turn it off even when a theme is selected. | `pages/AdminPage.jsx:271` |
-| `admin.bgmLabel` | 启用背景音乐 | Enable background music | `pages/AdminPage.jsx:269` |
-| `admin.busy` | 处理中… | Working… | `pages/AdminPage.jsx:472` |
-| `admin.closeUpload` | 关闭上传 | Close uploads | `pages/AdminPage.jsx:384` |
-| `admin.connectErrorTitle` | 后台暂时无法连接 | The dashboard can't connect | `pages/AdminPage.jsx:1732` |
-| `admin.copyEventLink` | 复制活动链接 | Copy event link | `pages/AdminPage.jsx:1269` |
-| `admin.copyFailed` | 复制失败，请手动复制链接 | Copy failed. Please copy the link manually | `pages/AdminPage.jsx:860` |
-| `admin.create` | 创建活动 | Create event | `pages/AdminPage.jsx:276` |
-| `admin.creating` | 创建中… | Creating… | `pages/AdminPage.jsx:276` |
-| `admin.deleteUploadAria` | 删除 {name} 的上传 | Delete upload from {name} | `pages/AdminPage.jsx:544` |
-| `admin.deletedUpload` | 已下架 {name} 的{kind} | Removed {name}'s {kind} | `pages/AdminPage.jsx:967` |
-| `admin.detailArchivedLead` | 活动已归档，上传与留言已关闭；画廊、留言与大屏仍可只读浏览。 | This event is archived. Uploads and messages are closed; the gallery, messages and big screen remain readable. | `pages/AdminPage.jsx:1094` |
-| `admin.detailClosed` | 上传已关闭 | Uploads closed | `pages/AdminPage.jsx:1084` |
-| `admin.detailClosedLead` | 上传已截止，宾客仍可浏览画廊；随时可以重新开放上传。 | Uploads are closed, but guests can still browse the gallery. You can reopen uploads anytime. | `pages/AdminPage.jsx:1097` |
-| `admin.detailOpen` | 上传开放中 | Uploads open | `pages/AdminPage.jsx:1084` |
-| `admin.detailOpenLead` | 宾客扫描二维码即可免注册上传；上传处理完成后立刻出现在画廊与大屏。 | Guests can scan the QR code to upload without an account; finished items appear in the gallery and on the big screen immediately. | `pages/AdminPage.jsx:1096` |
-| `admin.enter` | 进入后台 | Open dashboard | `pages/AdminPage.jsx:104` |
-| `admin.eventCount` | {count} 场 | {count} event(s) | `pages/AdminPage.jsx:293` |
-| `admin.eventCreated` | 活动已创建 | Event created | `pages/AdminPage.jsx:1640` |
-| `admin.eventId` | 活动 ID： | Event ID:  | `pages/AdminPage.jsx:1273` |
-| `admin.eventsLead` | 创建活动、打开二维码，让宾客扫码上传；每场活动独立保存。 | Create an event, show its QR code, and let guests scan to upload. Every event is stored separately. | `pages/AdminPage.jsx:191` |
-| `admin.eventsTitle` | 活动 | Events | `pages/AdminPage.jsx:190` |
-| `admin.exportZip` | 打包下载 | Download ZIP | `pages/AdminPage.jsx:1124` |
-| `admin.failedBannerBody` | 失败文件不会出现在画廊，也不会对外提供媒体；原文件已保留，可重试或下载原文件离线处理。 | Failed files never appear in the gallery or served media. Originals are kept so you can retry or download them for offline handling. | `pages/AdminPage.jsx:1302` |
-| `admin.failedBannerTitle` | {count} 个上传处理失败 | {count} upload(s) failed | `pages/AdminPage.jsx:1301` |
-| `admin.failedCount` | {count} 失败 | {count} failed | `pages/AdminPage.jsx:354` |
-| `admin.feature` | 设为精选 | Feature | `pages/AdminPage.jsx:496` |
-| `admin.featuredDone` | 已设为精选 | Marked as featured | `pages/AdminPage.jsx:894` |
-| `admin.lastUpload` | 最近上传：{time} | Last upload: {time} | `pages/AdminPage.jsx:340` |
+| `admin.allEvents` | 全部活动 | All events | `pages/AdminPage.jsx:313` |
+| `admin.archive` | 归档活动 | Archive event | `pages/AdminPage.jsx:1222` |
+| `admin.archiveDone` | 已归档活动，上传与留言已关闭；已有内容仍可浏览 | Event archived. Uploads and messages are closed; existing content remains readable. | `pages/AdminPage.jsx:896` |
+| `admin.archiveOff` | 归档后活动转为只读：关闭上传与留言，已有内容仍可浏览；随时可取消归档。 | Archiving makes the event read-only: uploads and messages close, existing content stays readable, and you can unarchive anytime. | `pages/AdminPage.jsx:1214` |
+| `admin.archiveOn` | 已归档：活动只读，上传与留言入口关闭；取消归档后恢复可写。 | Archived: the event is read-only; uploads and messages are closed. Unarchive to make it writable again. | `pages/AdminPage.jsx:1214` |
+| `admin.archiveSwitchTitle` | 归档活动 | Archive event | `pages/AdminPage.jsx:1212` |
+| `admin.archived` | 已归档 | Archived | `pages/AdminPage.jsx:370` |
+| `admin.archivedBannerBody` | 上传与留言已关闭，已有画廊、留言与大屏保持可读；取消归档可恢复可写状态。 | Uploads and messages are closed. The gallery, messages and big screen remain readable; unarchive to make the event writable again. | `pages/AdminPage.jsx:1158` |
+| `admin.archivedBannerTitle` | 活动已归档 | Event archived | `pages/AdminPage.jsx:1157` |
+| `admin.backListAria` | 返回活动列表 | Back to events | `pages/AdminPage.jsx:1774` |
+| `admin.backToList` | 返回活动列表 | Back to events | `pages/AdminPage.jsx:1055` |
+| `admin.backToListShort` | ← 活动列表 | ← Events | `pages/AdminPage.jsx:1094` |
+| `admin.bgmHint` | 默认开启；即使选了主题也可以关闭背景音乐。 | On by default; you can turn it off even when a theme is selected. | `pages/AdminPage.jsx:277` |
+| `admin.bgmLabel` | 启用背景音乐 | Enable background music | `pages/AdminPage.jsx:276` |
+| `admin.busy` | 处理中… | Working… | `pages/AdminPage.jsx:493` |
+| `admin.closeUpload` | 关闭上传 | Close uploads | `pages/AdminPage.jsx:405` |
+| `admin.connectErrorTitle` | 后台暂时无法连接 | The dashboard can't connect | `pages/AdminPage.jsx:1753` |
+| `admin.copyEventLink` | 复制活动链接 | Copy event link | `pages/AdminPage.jsx:1290` |
+| `admin.copyFailed` | 复制失败，请手动复制链接 | Copy failed. Please copy the link manually | `pages/AdminPage.jsx:881` |
+| `admin.create` | 创建活动 | Create event | `pages/AdminPage.jsx:296` |
+| `admin.createNote` | 主题选择即时生效，可在活动设置中随时修改 | Theme changes apply immediately and can be edited anytime in event settings. | `pages/AdminPage.jsx:299` |
+| `admin.creating` | 创建中… | Creating… | `pages/AdminPage.jsx:296` |
+| `admin.deleteUploadAria` | 删除 {name} 的上传 | Delete upload from {name} | `pages/AdminPage.jsx:565` |
+| `admin.deletedUpload` | 已下架 {name} 的{kind} | Removed {name}'s {kind} | `pages/AdminPage.jsx:988` |
+| `admin.detailArchivedLead` | 活动已归档，上传与留言已关闭；画廊、留言与大屏仍可只读浏览。 | This event is archived. Uploads and messages are closed; the gallery, messages and big screen remain readable. | `pages/AdminPage.jsx:1115` |
+| `admin.detailClosed` | 上传已关闭 | Uploads closed | `pages/AdminPage.jsx:1105` |
+| `admin.detailClosedLead` | 上传已截止，宾客仍可浏览画廊；随时可以重新开放上传。 | Uploads are closed, but guests can still browse the gallery. You can reopen uploads anytime. | `pages/AdminPage.jsx:1118` |
+| `admin.detailOpen` | 上传开放中 | Uploads open | `pages/AdminPage.jsx:1105` |
+| `admin.detailOpenLead` | 宾客扫描二维码即可免注册上传；上传处理完成后立刻出现在画廊与大屏。 | Guests can scan the QR code to upload without an account; finished items appear in the gallery and on the big screen immediately. | `pages/AdminPage.jsx:1117` |
+| `admin.enter` | 进入后台 | Open dashboard | `pages/AdminPage.jsx:105` |
+| `admin.eventCount` | {count} 场 | {count} event(s) | `pages/AdminPage.jsx:314` |
+| `admin.eventCreated` | 活动已创建 | Event created | `pages/AdminPage.jsx:1661` |
+| `admin.eventId` | 活动 ID： | Event ID:  | `pages/AdminPage.jsx:1294` |
+| `admin.eventsLead` | 创建活动、打开二维码，让宾客扫码上传；每场活动独立保存。 | Create an event, show its QR code, and let guests scan to upload. Every event is stored separately. | `pages/AdminPage.jsx:192` |
+| `admin.eventsTitle` | 活动 | Events | `pages/AdminPage.jsx:191` |
+| `admin.exportZip` | 打包下载 | Download ZIP | `pages/AdminPage.jsx:1145` |
+| `admin.failedBannerBody` | 失败文件不会出现在画廊，也不会对外提供媒体；原文件已保留，可重试或下载原文件离线处理。 | Failed files never appear in the gallery or served media. Originals are kept so you can retry or download them for offline handling. | `pages/AdminPage.jsx:1323` |
+| `admin.failedBannerTitle` | {count} 个上传处理失败 | {count} upload(s) failed | `pages/AdminPage.jsx:1322` |
+| `admin.failedCount` | {count} 失败 | {count} failed | `pages/AdminPage.jsx:375` |
+| `admin.feature` | 设为精选 | Feature | `pages/AdminPage.jsx:517` |
+| `admin.featuredDone` | 已设为精选 | Marked as featured | `pages/AdminPage.jsx:915` |
+| `admin.groupBasic` | 基本信息 | Basic info | `pages/AdminPage.jsx:214` |
+| `admin.groupPrivacy` | 隐私与播放 | Privacy & playback | `pages/AdminPage.jsx:254` |
+| `admin.groupTheme` | 主题与音乐 | Theme & music | `pages/AdminPage.jsx:246` |
+| `admin.lastUpload` | 最近上传：{time} | Last upload: {time} | `pages/AdminPage.jsx:361` |
 | `admin.likesCount` | 赞 {count} | {count} likes | `themes.js` |
-| `admin.likesReset` | 该照片点赞已清零 | Likes reset for this photo | `pages/AdminPage.jsx:922` |
-| `admin.linkCopied` | 活动链接已复制 | Event link copied | `pages/AdminPage.jsx:1153` |
-| `admin.loadingAuth` | 正在确认登录状态… | Checking sign-in status… | `pages/AdminPage.jsx:1705` |
-| `admin.loadingDetail` | 正在加载活动详情… | Loading event details… | `pages/AdminPage.jsx:1019` |
-| `admin.loadingEvents` | 正在加载活动… | Loading events… | `pages/AdminPage.jsx:298` |
-| `admin.loadingMessages` | 正在加载留言… | Loading messages… | `pages/AdminPage.jsx:711` |
-| `admin.loadingUploads` | 正在加载上传列表… | Loading uploads… | `pages/AdminPage.jsx:1336` |
-| `admin.loggedOut` | 已退出登录 | Signed out | `pages/AdminPage.jsx:1614` |
-| `admin.loginLead` | 管理活动、二维码与上传。输入服务端配置的主持人口令进入后台。 | Manage events, QR codes and uploads. Enter the host password configured on the server. | `pages/AdminPage.jsx:79` |
-| `admin.loginRequired` | 请输入主持人密码 | Enter the host password | `pages/AdminPage.jsx:1579` |
-| `admin.loginSuccess` | 登录成功 | Signed in | `pages/AdminPage.jsx:1589` |
-| `admin.loginTitle` | 主持人登录 | Host sign in | `pages/AdminPage.jsx:78` |
-| `admin.logout` | 退出登录 | Sign out | `pages/AdminPage.jsx:1779` |
-| `admin.managePhotosLead` | 删除后立即从画廊与大屏下架，可在提示条中撤销恢复；处理失败可重试或下载原文件。 | Deleting removes an item from the gallery and big screen immediately; use the toast to undo. Failed uploads can be retried or downloaded as originals. | `pages/AdminPage.jsx:1282` |
-| `admin.managePhotosTitle` | 管理照片 | Manage photos | `pages/AdminPage.jsx:1280` |
-| `admin.messageDeleted` | 已删除留言 | Message deleted | `pages/AdminPage.jsx:649` |
-| `admin.messageRestored` | 已恢复留言 | Message restored | `pages/AdminPage.jsx:656` |
-| `admin.messagesLead` | 留言直接上墙、不事前审核；删除后立即从宾客画廊与大屏隐藏，可随时恢复。 | Messages appear instantly without pre-moderation. Deleting hides them from the guest gallery and big screen immediately, and they can be restored anytime. | `pages/AdminPage.jsx:688` |
-| `admin.messagesShort` | 留言 | Messages | `pages/AdminPage.jsx:337` |
-| `admin.messagesTitle` | 留言管理 | Message moderation | `pages/AdminPage.jsx:687` |
-| `admin.nameLabel` | 活动名称 | Event name | `pages/AdminPage.jsx:210` |
-| `admin.namePlaceholder` | 例如：冬夜小聚 | e.g. Winter Gathering | `pages/AdminPage.jsx:217` |
-| `admin.navAria` | 主持台导航 | Host dashboard navigation | `pages/AdminPage.jsx:1756` |
-| `admin.navEvents` | 活动 | Events | `pages/AdminPage.jsx:1761` |
-| `admin.navMessages` | 留言墙 | Message wall | `pages/AdminPage.jsx:1767` |
-| `admin.navMessagesDisabled` | 留言墙将在 T4 开放 | Message wall will be available in T4 | `pages/AdminPage.jsx:1765` |
-| `admin.newEvent` | 新建活动 | New event | `pages/AdminPage.jsx:196` |
-| `admin.newEventLead` | 创建后会立即进入活动详情页，可展示二维码并开始收集照片。 | After creating, you'll go straight to the event page to show the QR code and start collecting photos. | `pages/AdminPage.jsx:207` |
-| `admin.newEventTitle` | 新建活动 | Create event | `pages/AdminPage.jsx:206` |
-| `admin.noEventsBody` | 在上方填写活动名称，创建第一场聚会吧。 | Enter an event name above to create the first gathering. | `pages/AdminPage.jsx:398` |
-| `admin.noEventsTitle` | 还没有活动 | No events yet | `pages/AdminPage.jsx:397` |
-| `admin.noMessagesBody` | 宾客发送的留言会显示在这里。 | Messages from guests will appear here. | `pages/AdminPage.jsx:787` |
-| `admin.noMessagesTitle` | 还没有留言 | No messages yet | `pages/AdminPage.jsx:786` |
-| `admin.noUploadsBody` | 把宾客页二维码发给朋友，上传成功后会显示在这里。 | Send the guest page QR code to friends; successful uploads will appear here. | `pages/AdminPage.jsx:1368` |
-| `admin.noUploadsTitle` | 还没有上传 | No uploads yet | `pages/AdminPage.jsx:1367` |
-| `admin.off` | 关闭 | Off | `pages/AdminPage.jsx:1218` |
-| `admin.on` | 开启 | On | `pages/AdminPage.jsx:1218` |
-| `admin.onWall` | 已上墙 | On the wall | `pages/AdminPage.jsx:746` |
-| `admin.openGuest` | 打开宾客页 | Open guest page | `pages/AdminPage.jsx:1107` |
-| `admin.openScreen` | 打开大屏 | Open big screen | `pages/AdminPage.jsx:1116` |
-| `admin.openUpload` | 开放上传 | Open uploads | `pages/AdminPage.jsx:384` |
-| `admin.passcodeLabel` | 宾客口令（可选） | Guest passcode (optional) | `pages/AdminPage.jsx:222` |
-| `admin.passcodePlaceholder` | 留空表示扫码直进，无需口令 | Leave blank for open access without a passcode | `pages/AdminPage.jsx:229` |
-| `admin.passcodeShort` | 口令 | Passcode | `pages/AdminPage.jsx:361` |
-| `admin.passwordLabel` | 主持人密码 | Host password | `pages/AdminPage.jsx:91` |
-| `admin.passwordPlaceholder` | 请输入 ADMIN_PASSWORD | Enter ADMIN_PASSWORD | `pages/AdminPage.jsx:97` |
-| `admin.processingCount` | {count} 个处理中 | {count} processing | `pages/AdminPage.jsx:1292` |
-| `admin.publishedSummary` | 共 {count} 条已发布内容 | {count} published item(s) | `pages/AdminPage.jsx:1283` |
-| `admin.qrLabel` | {label}活动二维码 | {label} event QR code | `pages/AdminPage.jsx:1147` |
-| `admin.qrLead` | 宾客扫这个码即可进入活动上传；二维码按当前页面地址生成。 | Guests scan this code to join and upload. It is generated from the current page URL. | `pages/AdminPage.jsx:1144` |
-| `admin.qrTitle` | 邀请二维码 | Invite QR code | `pages/AdminPage.jsx:1143` |
-| `admin.recordCount` | {count} 条记录 | {count} records | `pages/AdminPage.jsx:1295` |
-| `admin.refresh` | 刷新 | Refresh | `pages/AdminPage.jsx:200` |
-| `admin.removed` | 已下架 | Removed | `pages/AdminPage.jsx:452` |
-| `admin.resetLikes` | 清零点赞 | Reset likes | `pages/AdminPage.jsx:561` |
-| `admin.restoreMessage` | 恢复留言 | Restore message | `pages/AdminPage.jsx:763` |
-| `admin.restoreToWall` | 恢复上墙 | Restore to wall | `pages/AdminPage.jsx:459` |
-| `admin.restoredWall` | 已恢复上墙 | Restored to the wall | `pages/AdminPage.jsx:974` |
-| `admin.restoring` | 恢复中… | Restoring… | `pages/AdminPage.jsx:459` |
-| `admin.retried` | 已重新加入处理队列 | Re-queued for processing | `pages/AdminPage.jsx:1007` |
-| `admin.settingsLead` | 改动即时生效，不需要重启服务。 | Changes apply instantly; no server restart needed. | `pages/AdminPage.jsx:1164` |
-| `admin.settingsTitle` | 活动设置 | Event settings | `pages/AdminPage.jsx:1163` |
-| `admin.settingsUpdated` | 活动设置已更新 | Event settings updated | `pages/AdminPage.jsx:909` |
-| `admin.setupAfter` |  设置一个足够长的随机口令并重启服务；宾客上传页不受影响。 |  to configure a long random password and restart the service; guest uploads are unaffected. | `pages/AdminPage.jsx:129` |
-| `admin.setupBefore` | 服务端尚未设置  | The server hasn't set the  | `pages/AdminPage.jsx:125` |
-| `admin.setupMiddle` |  环境变量。请参照  |  environment variable yet. See  | `pages/AdminPage.jsx:127` |
-| `admin.setupTitle` | 需要配置主持人密码 | Host password required | `pages/AdminPage.jsx:123` |
-| `admin.statFailed` | 失败数 | Failed | `pages/AdminPage.jsx:1321` |
-| `admin.statMessages` | 留言数 | Messages | `pages/AdminPage.jsx:1329` |
-| `admin.statPhotos` | 照片 | Photos | `pages/AdminPage.jsx:331` |
-| `admin.statStorage` | 存储占用 | Storage used | `pages/AdminPage.jsx:1325` |
-| `admin.statUploaders` | 上传人数 | Uploaders | `pages/AdminPage.jsx:1309` |
-| `admin.statVideos` | 视频 | Videos | `pages/AdminPage.jsx:334` |
-| `admin.stateReadonly` | 只读 | Read-only | `pages/AdminPage.jsx:366` |
-| `admin.statementEnd` | 。 | . | `pages/AdminPage.jsx:1285` |
-| `admin.statusActive` | 正常 | Active | `pages/AdminPage.jsx:693` |
-| `admin.statusAll` | 全部 | All | `pages/AdminPage.jsx:692` |
-| `admin.statusDeleted` | 已删除 | Deleted | `pages/AdminPage.jsx:694` |
+| `admin.likesReset` | 该照片点赞已清零 | Likes reset for this photo | `pages/AdminPage.jsx:943` |
+| `admin.linkCopied` | 活动链接已复制 | Event link copied | `pages/AdminPage.jsx:1174` |
+| `admin.loadingAuth` | 正在确认登录状态… | Checking sign-in status… | `pages/AdminPage.jsx:1726` |
+| `admin.loadingDetail` | 正在加载活动详情… | Loading event details… | `pages/AdminPage.jsx:1040` |
+| `admin.loadingEvents` | 正在加载活动… | Loading events… | `pages/AdminPage.jsx:319` |
+| `admin.loadingMessages` | 正在加载留言… | Loading messages… | `pages/AdminPage.jsx:732` |
+| `admin.loadingUploads` | 正在加载上传列表… | Loading uploads… | `pages/AdminPage.jsx:1357` |
+| `admin.loggedOut` | 已退出登录 | Signed out | `pages/AdminPage.jsx:1635` |
+| `admin.loginLead` | 管理活动、二维码与上传。输入服务端配置的主持人口令进入后台。 | Manage events, QR codes and uploads. Enter the host password configured on the server. | `pages/AdminPage.jsx:80` |
+| `admin.loginRequired` | 请输入主持人密码 | Enter the host password | `pages/AdminPage.jsx:1600` |
+| `admin.loginSuccess` | 登录成功 | Signed in | `pages/AdminPage.jsx:1610` |
+| `admin.loginTitle` | 主持人登录 | Host sign in | `pages/AdminPage.jsx:79` |
+| `admin.logout` | 退出登录 | Sign out | `pages/AdminPage.jsx:1800` |
+| `admin.managePhotosLead` | 删除后立即从画廊与大屏下架，可在提示条中撤销恢复；处理失败可重试或下载原文件。 | Deleting removes an item from the gallery and big screen immediately; use the toast to undo. Failed uploads can be retried or downloaded as originals. | `pages/AdminPage.jsx:1303` |
+| `admin.managePhotosTitle` | 管理照片 | Manage photos | `pages/AdminPage.jsx:1301` |
+| `admin.messageDeleted` | 已删除留言 | Message deleted | `pages/AdminPage.jsx:670` |
+| `admin.messageRestored` | 已恢复留言 | Message restored | `pages/AdminPage.jsx:677` |
+| `admin.messagesLead` | 留言直接上墙、不事前审核；删除后立即从宾客画廊与大屏隐藏，可随时恢复。 | Messages appear instantly without pre-moderation. Deleting hides them from the guest gallery and big screen immediately, and they can be restored anytime. | `pages/AdminPage.jsx:709` |
+| `admin.messagesShort` | 留言 | Messages | `pages/AdminPage.jsx:358` |
+| `admin.messagesTitle` | 留言管理 | Message moderation | `pages/AdminPage.jsx:708` |
+| `admin.nameLabel` | 活动名称 | Event name | `pages/AdminPage.jsx:218` |
+| `admin.namePlaceholder` | 例如：冬夜小聚 | e.g. Winter Gathering | `pages/AdminPage.jsx:225` |
+| `admin.navAria` | 主持台导航 | Host dashboard navigation | `pages/AdminPage.jsx:1777` |
+| `admin.navEvents` | 活动 | Events | `pages/AdminPage.jsx:1782` |
+| `admin.navMessages` | 留言墙 | Message wall | `pages/AdminPage.jsx:1788` |
+| `admin.navMessagesDisabled` | 留言墙将在 T4 开放 | Message wall will be available in T4 | `pages/AdminPage.jsx:1786` |
+| `admin.newEvent` | 新建活动 | New event | `pages/AdminPage.jsx:197` |
+| `admin.newEventLead` | 创建后会立即进入活动详情页，可展示二维码并开始收集照片。 | After creating, you'll go straight to the event page to show the QR code and start collecting photos. | `pages/AdminPage.jsx:209` |
+| `admin.newEventTitle` | 新建活动 | Create event | `pages/AdminPage.jsx:208` |
+| `admin.noEventsBody` | 在上方填写活动名称，创建第一场聚会吧。 | Enter an event name above to create the first gathering. | `pages/AdminPage.jsx:419` |
+| `admin.noEventsTitle` | 还没有活动 | No events yet | `pages/AdminPage.jsx:418` |
+| `admin.noMessagesBody` | 宾客发送的留言会显示在这里。 | Messages from guests will appear here. | `pages/AdminPage.jsx:808` |
+| `admin.noMessagesTitle` | 还没有留言 | No messages yet | `pages/AdminPage.jsx:807` |
+| `admin.noUploadsBody` | 把宾客页二维码发给朋友，上传成功后会显示在这里。 | Send the guest page QR code to friends; successful uploads will appear here. | `pages/AdminPage.jsx:1389` |
+| `admin.noUploadsTitle` | 还没有上传 | No uploads yet | `pages/AdminPage.jsx:1388` |
+| `admin.off` | 关闭 | Off | `themes.js` |
+| `admin.on` | 开启 | On | `themes.js` |
+| `admin.onWall` | 已上墙 | On the wall | `pages/AdminPage.jsx:767` |
+| `admin.openGuest` | 打开宾客页 | Open guest page | `pages/AdminPage.jsx:1128` |
+| `admin.openScreen` | 打开大屏 | Open big screen | `pages/AdminPage.jsx:1137` |
+| `admin.openUpload` | 开放上传 | Open uploads | `pages/AdminPage.jsx:405` |
+| `admin.passcodeLabel` | 宾客口令（可选） | Guest passcode (optional) | `pages/AdminPage.jsx:230` |
+| `admin.passcodePlaceholder` | 留空表示扫码直进，无需口令 | Leave blank for open access without a passcode | `pages/AdminPage.jsx:237` |
+| `admin.passcodeShort` | 口令 | Passcode | `pages/AdminPage.jsx:382` |
+| `admin.passwordLabel` | 主持人密码 | Host password | `pages/AdminPage.jsx:92` |
+| `admin.passwordPlaceholder` | 请输入 ADMIN_PASSWORD | Enter ADMIN_PASSWORD | `pages/AdminPage.jsx:98` |
+| `admin.processingCount` | {count} 个处理中 | {count} processing | `pages/AdminPage.jsx:1313` |
+| `admin.publishedSummary` | 共 {count} 条已发布内容 | {count} published item(s) | `pages/AdminPage.jsx:1304` |
+| `admin.qrLabel` | {label}活动二维码 | {label} event QR code | `pages/AdminPage.jsx:1168` |
+| `admin.qrLead` | 宾客扫这个码即可进入活动上传；二维码按当前页面地址生成。 | Guests scan this code to join and upload. It is generated from the current page URL. | `pages/AdminPage.jsx:1165` |
+| `admin.qrTitle` | 邀请二维码 | Invite QR code | `pages/AdminPage.jsx:1164` |
+| `admin.recordCount` | {count} 条记录 | {count} records | `pages/AdminPage.jsx:1316` |
+| `admin.refresh` | 刷新 | Refresh | `pages/AdminPage.jsx:201` |
+| `admin.removed` | 已下架 | Removed | `pages/AdminPage.jsx:473` |
+| `admin.resetLikes` | 清零点赞 | Reset likes | `pages/AdminPage.jsx:582` |
+| `admin.restoreMessage` | 恢复留言 | Restore message | `pages/AdminPage.jsx:784` |
+| `admin.restoreToWall` | 恢复上墙 | Restore to wall | `pages/AdminPage.jsx:480` |
+| `admin.restoredWall` | 已恢复上墙 | Restored to the wall | `pages/AdminPage.jsx:995` |
+| `admin.restoring` | 恢复中… | Restoring… | `pages/AdminPage.jsx:480` |
+| `admin.retried` | 已重新加入处理队列 | Re-queued for processing | `pages/AdminPage.jsx:1028` |
+| `admin.settingsLead` | 改动即时生效，不需要重启服务。 | Changes apply instantly; no server restart needed. | `pages/AdminPage.jsx:1185` |
+| `admin.settingsTitle` | 活动设置 | Event settings | `pages/AdminPage.jsx:1184` |
+| `admin.settingsUpdated` | 活动设置已更新 | Event settings updated | `pages/AdminPage.jsx:930` |
+| `admin.setupAfter` |  设置一个足够长的随机口令并重启服务；宾客上传页不受影响。 |  to configure a long random password and restart the service; guest uploads are unaffected. | `pages/AdminPage.jsx:130` |
+| `admin.setupBefore` | 服务端尚未设置  | The server hasn't set the  | `pages/AdminPage.jsx:126` |
+| `admin.setupMiddle` |  环境变量。请参照  |  environment variable yet. See  | `pages/AdminPage.jsx:128` |
+| `admin.setupTitle` | 需要配置主持人密码 | Host password required | `pages/AdminPage.jsx:124` |
+| `admin.statFailed` | 失败数 | Failed | `pages/AdminPage.jsx:1342` |
+| `admin.statMessages` | 留言数 | Messages | `pages/AdminPage.jsx:1350` |
+| `admin.statPhotos` | 照片 | Photos | `pages/AdminPage.jsx:352` |
+| `admin.statStorage` | 存储占用 | Storage used | `pages/AdminPage.jsx:1346` |
+| `admin.statUploaders` | 上传人数 | Uploaders | `pages/AdminPage.jsx:1330` |
+| `admin.statVideos` | 视频 | Videos | `pages/AdminPage.jsx:355` |
+| `admin.stateReadonly` | 只读 | Read-only | `pages/AdminPage.jsx:387` |
+| `admin.statementEnd` | 。 | . | `pages/AdminPage.jsx:1306` |
+| `admin.statusActive` | 正常 | Active | `pages/AdminPage.jsx:714` |
+| `admin.statusAll` | 全部 | All | `pages/AdminPage.jsx:713` |
+| `admin.statusDeleted` | 已删除 | Deleted | `pages/AdminPage.jsx:715` |
 | `admin.storageData` | 数据目录 | Data directory | `components/StoragePanel.jsx:34` |
 | `admin.storageDatabase` | 数据库 | Database | `components/StoragePanel.jsx:38` |
 | `admin.storageError` | 加载存储信息失败 | Failed to load storage | `themes.js` |
@@ -144,42 +148,42 @@
 | `admin.storageTitle` | 存储空间 | Storage | `components/StoragePanel.jsx:15` |
 | `admin.storageTotal` | 总计 | Total | `components/StoragePanel.jsx:50` |
 | `admin.storageVariants` | 派生图 | Variants | `components/StoragePanel.jsx:65` |
-| `admin.storageWarning` | 磁盘占用已超过 85%，请及时清理或扩容。 | Disk usage is above 85%. Please clean up or expand storage. | `pages/AdminPage.jsx:1788` |
-| `admin.stripImmutable` | 创建后不可更改。 | Can't be changed after creation. | `pages/AdminPage.jsx:244` |
-| `admin.stripLabel` | 剥离照片 GPS 与设备元数据 | Remove photo GPS and device metadata | `pages/AdminPage.jsx:234` |
-| `admin.stripOnDefault` | 开启（默认） | On (default) | `pages/AdminPage.jsx:242` |
-| `admin.strippingImmutableSuffix` | （创建后不可更改） |  (can't be changed after creation) | `pages/AdminPage.jsx:1214` |
-| `admin.strippingOff` | 已关闭：照片按原样发布。 | Off: photos are published as uploaded. | `pages/AdminPage.jsx:1213` |
-| `admin.strippingOn` | 已开启：发布前剥离 GPS 与设备元数据。 | On: GPS and device metadata are removed before publishing. | `pages/AdminPage.jsx:1213` |
-| `admin.strippingTitle` | 照片元数据剥离 | Photo metadata removal | `pages/AdminPage.jsx:1211` |
-| `admin.switchArchived` | 活动已归档，上传相关操作已禁用；取消归档后可恢复原上传开关状态。 | The event is archived and upload controls are disabled. Unarchive it to restore the previous upload switch state. | `pages/AdminPage.jsx:1170` |
-| `admin.switchClosed` | 当前已关闭上传；重新开启后宾客可继续扫码上传。 | Uploads are currently closed. Reopen to let guests scan and upload again. | `pages/AdminPage.jsx:1173` |
-| `admin.switchOpen` | 当前宾客可以继续上传；关闭后活动转为只读，进行中的分片会话会中止。 | Guests can upload now. Closing makes the event read-only and aborts active chunk sessions. | `pages/AdminPage.jsx:1172` |
-| `admin.themeLabel` | 活动主题 | Event theme | `pages/AdminPage.jsx:247` |
-| `admin.themeLead` | 主题选择即时生效；主题音乐由全局绑定决定，新活动自动沿用。 | Theme music is bound globally and reused automatically by new events. | `pages/AdminPage.jsx:259` |
-| `admin.themeMusicLead` | 这里查看、上传、更换或移除该活动当前主题的音乐；音乐按主题全局绑定，应用到使用该主题的所有活动。 | View, upload, replace or remove the music for this event's current theme here. Music is bound globally per theme and applies to every event using it. | `pages/AdminPage.jsx:1259` |
-| `admin.themeMusicTitle` | 主题音乐 | Theme music | `pages/AdminPage.jsx:1258` |
-| `admin.toggleCloseAria` | 关闭 {name} 的上传 | Close uploads for {name} | `pages/AdminPage.jsx:377` |
-| `admin.toggleOpenAria` | 开放 {name} 的上传 | Open uploads for {name} | `pages/AdminPage.jsx:378` |
-| `admin.unarchive` | 取消归档 | Unarchive | `pages/AdminPage.jsx:1201` |
-| `admin.unarchiveDone` | 已取消归档，活动恢复可写 | Event unarchived. It is writable again. | `pages/AdminPage.jsx:876` |
-| `admin.undo` | 撤销 | Undo | `pages/AdminPage.jsx:650` |
-| `admin.unfeature` | 取消精选 | Unfeature | `pages/AdminPage.jsx:496` |
-| `admin.unfeaturedDone` | 已取消精选 | Removed from featured | `pages/AdminPage.jsx:894` |
-| `admin.uploadClosed` | 已关闭 | Closed | `pages/AdminPage.jsx:369` |
-| `admin.uploadKindPhoto` | 照片 | photo | `pages/AdminPage.jsx:966` |
-| `admin.uploadOpen` | 上传开放 | Uploads open | `pages/AdminPage.jsx:368` |
-| `admin.uploadSwitchTitle` | 开放上传 | Open uploads | `pages/AdminPage.jsx:1167` |
-| `admin.uploadsClosed` | 已关闭上传，进行中的分片会话已中止 | Uploads closed; active chunk sessions were aborted | `pages/AdminPage.jsx:939` |
-| `admin.uploadsClosedFor` | 已关闭 {name} 的上传，进行中的分片会话已中止 | Uploads closed for {name}; active chunk sessions were aborted | `pages/AdminPage.jsx:1674` |
-| `admin.uploadsOpened` | 已开放上传，宾客可以继续上传 | Uploads opened; guests can upload again | `pages/AdminPage.jsx:938` |
-| `admin.uploadsOpenedFor` | 已开放 {name} 的上传 | Uploads opened for {name} | `pages/AdminPage.jsx:1673` |
-| `admin.waitingProcess` | 等待处理 | Queued | `pages/AdminPage.jsx:485` |
-| `admin.withVideos` | （含 {count} 段视频） |  ({count} video(s)) | `pages/AdminPage.jsx:1284` |
-| `app.adminFooter` | 主持人后台 · 改动即时生效 · 原文件仅在这里可下载 | Host dashboard · changes apply instantly · originals are downloadable only here | `pages/AdminPage.jsx:1836` |
-| `app.adminTag` | 主持人后台 | Host | `pages/AdminPage.jsx:73` |
+| `admin.storageWarning` | 磁盘占用已超过 85%，请及时清理或扩容。 | Disk usage is above 85%. Please clean up or expand storage. | `pages/AdminPage.jsx:1809` |
+| `admin.stripImmutable` | 创建后不可更改。 | Can't be changed after creation. | `pages/AdminPage.jsx:260` |
+| `admin.stripLabel` | 剥离照片 GPS 与设备元数据 | Remove photo GPS and device metadata | `pages/AdminPage.jsx:259` |
+| `admin.stripOnDefault` | 开启（默认） | On (default) | `themes.js` |
+| `admin.strippingImmutableSuffix` | （创建后不可更改） |  (can't be changed after creation) | `pages/AdminPage.jsx:1248` |
+| `admin.strippingOff` | 已关闭：照片按原样发布。 | Off: photos are published as uploaded. | `pages/AdminPage.jsx:1247` |
+| `admin.strippingOn` | 已开启：发布前剥离 GPS 与设备元数据。 | On: GPS and device metadata are removed before publishing. | `pages/AdminPage.jsx:1247` |
+| `admin.strippingTitle` | 照片元数据剥离 | Photo metadata removal | `themes.js` |
+| `admin.switchArchived` | 活动已归档，上传相关操作已禁用；取消归档后可恢复原上传开关状态。 | The event is archived and upload controls are disabled. Unarchive it to restore the previous upload switch state. | `pages/AdminPage.jsx:1191` |
+| `admin.switchClosed` | 当前已关闭上传；重新开启后宾客可继续扫码上传。 | Uploads are currently closed. Reopen to let guests scan and upload again. | `pages/AdminPage.jsx:1194` |
+| `admin.switchOpen` | 当前宾客可以继续上传；关闭后活动转为只读，进行中的分片会话会中止。 | Guests can upload now. Closing makes the event read-only and aborts active chunk sessions. | `pages/AdminPage.jsx:1193` |
+| `admin.themeLabel` | 活动主题 | Event theme | `components/ThemePicker.jsx:36` |
+| `admin.themeLead` | 主题选择即时生效；主题音乐由全局绑定决定，新活动自动沿用。 | Theme music is bound globally and reused automatically by new events. | `themes.js` |
+| `admin.themeMusicLead` | 这里查看、上传、更换或移除该活动当前主题的音乐；音乐按主题全局绑定，应用到使用该主题的所有活动。 | View, upload, replace or remove the music for this event's current theme here. Music is bound globally per theme and applies to every event using it. | `pages/AdminPage.jsx:1232` |
+| `admin.themeMusicTitle` | 主题音乐 | Theme music | `themes.js` |
+| `admin.toggleCloseAria` | 关闭 {name} 的上传 | Close uploads for {name} | `pages/AdminPage.jsx:398` |
+| `admin.toggleOpenAria` | 开放 {name} 的上传 | Open uploads for {name} | `pages/AdminPage.jsx:399` |
+| `admin.unarchive` | 取消归档 | Unarchive | `pages/AdminPage.jsx:1222` |
+| `admin.unarchiveDone` | 已取消归档，活动恢复可写 | Event unarchived. It is writable again. | `pages/AdminPage.jsx:897` |
+| `admin.undo` | 撤销 | Undo | `pages/AdminPage.jsx:671` |
+| `admin.unfeature` | 取消精选 | Unfeature | `pages/AdminPage.jsx:517` |
+| `admin.unfeaturedDone` | 已取消精选 | Removed from featured | `pages/AdminPage.jsx:915` |
+| `admin.uploadClosed` | 已关闭 | Closed | `pages/AdminPage.jsx:390` |
+| `admin.uploadKindPhoto` | 照片 | photo | `pages/AdminPage.jsx:987` |
+| `admin.uploadOpen` | 上传开放 | Uploads open | `pages/AdminPage.jsx:389` |
+| `admin.uploadSwitchTitle` | 开放上传 | Open uploads | `pages/AdminPage.jsx:1188` |
+| `admin.uploadsClosed` | 已关闭上传，进行中的分片会话已中止 | Uploads closed; active chunk sessions were aborted | `pages/AdminPage.jsx:960` |
+| `admin.uploadsClosedFor` | 已关闭 {name} 的上传，进行中的分片会话已中止 | Uploads closed for {name}; active chunk sessions were aborted | `pages/AdminPage.jsx:1695` |
+| `admin.uploadsOpened` | 已开放上传，宾客可以继续上传 | Uploads opened; guests can upload again | `pages/AdminPage.jsx:959` |
+| `admin.uploadsOpenedFor` | 已开放 {name} 的上传 | Uploads opened for {name} | `pages/AdminPage.jsx:1694` |
+| `admin.waitingProcess` | 等待处理 | Queued | `pages/AdminPage.jsx:506` |
+| `admin.withVideos` | （含 {count} 段视频） |  ({count} video(s)) | `pages/AdminPage.jsx:1305` |
+| `app.adminFooter` | 主持人后台 · 改动即时生效 · 原文件仅在这里可下载 | Host dashboard · changes apply instantly · originals are downloadable only here | `pages/AdminPage.jsx:1857` |
+| `app.adminTag` | 主持人后台 | Host | `pages/AdminPage.jsx:74` |
 | `app.goAdmin` | 前往主持人后台 | Go to host dashboard | `App.jsx:64` |
-| `app.guestFooterBrand` | 追 忆 · A F T E R G L O W | 追 忆 · A F T E R G L O W | `pages/AdminPage.jsx:1835` |
+| `app.guestFooterBrand` | 追 忆 · A F T E R G L O W | 追 忆 · A F T E R G L O W | `pages/AdminPage.jsx:1856` |
 | `app.guestTag` | 宾客入口 | Guest | `pages/GuestPage.jsx:976` |
 | `app.notFoundBody` | 请检查链接是否正确，或返回主持人后台。 | Check the link, or return to the host dashboard. | `App.jsx:62` |
 | `app.notFoundTitle` | 页面不存在 | Page not found | `App.jsx:61` |
@@ -188,14 +192,14 @@
 | `common.backHome` | 返回首页 | Back to home | `pages/GuestPage.jsx:947` |
 | `common.backToEvent` | 返回活动页 | Back to event | `pages/ScreenPage.jsx:594` |
 | `common.close` | 关闭 | Close | `components/Lightbox.jsx:425` |
-| `common.copyLink` | 复制链接 | Copy link | `pages/AdminPage.jsx:1156` |
-| `common.delete` | 删除 | Delete | `pages/AdminPage.jsx:545` |
-| `common.downloadOriginal` | 下载原文件 | Download original | `pages/AdminPage.jsx:476` |
+| `common.copyLink` | 复制链接 | Copy link | `pages/AdminPage.jsx:1177` |
+| `common.delete` | 删除 | Delete | `pages/AdminPage.jsx:566` |
+| `common.downloadOriginal` | 下载原文件 | Download original | `pages/AdminPage.jsx:497` |
 | `common.downloadOriginalAria` | 下载原图 | Download original | `components/Lightbox.jsx:409` |
 | `common.downloadOriginalShort` | 下载原图 | Download original | `components/Lightbox.jsx:412` |
 | `common.loading` | 加载中… | Loading… | `components/StoragePanel.jsx:24` |
-| `common.preview` | 预览 | Preview | `pages/AdminPage.jsx:516` |
-| `common.reload` | 重新加载 | Reload | `pages/AdminPage.jsx:722` |
+| `common.preview` | 预览 | Preview | `pages/AdminPage.jsx:537` |
+| `common.reload` | 重新加载 | Reload | `pages/AdminPage.jsx:743` |
 | `common.retry` | 重试 | Retry | `components/UploadPanel.jsx:529` |
 | `common.untitledEvent` | 活动 | Event | `pages/ScreenPage.jsx:585` |
 | `common.uploadedAt` | {time} 上传 | Uploaded {time} | `components/Lightbox.jsx:541` |
@@ -209,7 +213,7 @@
 | `errors.invalid_audio` | 只支持有效的 mp3 或 m4a 音频文件。 | Only valid mp3 or m4a audio files are accepted. | `utils.js:208` |
 | `errors.invalid_name` | 请填写活动名称 | Enter an event name. | `utils.js:206` |
 | `errors.invalid_passcode` | 活动口令不正确，请重试 | Incorrect event passcode. Please try again. | `utils.js:191` |
-| `errors.invalid_password` | 口令不正确，请重试 | Incorrect password. Please try again. | `pages/AdminPage.jsx:1593` |
+| `errors.invalid_password` | 口令不正确，请重试 | Incorrect password. Please try again. | `pages/AdminPage.jsx:1614` |
 | `errors.invalid_state` | 当前状态无法执行此操作 | This action is not available in the current state. | `utils.js:209` |
 | `errors.invalid_theme` | 无效的活动主题。 | Invalid event theme. | `utils.js:207` |
 | `errors.network_error` | 网络连接失败，请检查网络后重试 | Connection failed. Check your network and try again. | `utils.js:211` |
@@ -221,7 +225,7 @@
 | `errors.session_closed` | 上传会话已过期，请重新上传 | The upload session expired. Please upload again. | `utils.js:200` |
 | `errors.storage_unavailable` | 服务器存储暂时不可用，请稍后重试 | Server storage is temporarily unavailable. Please try again. | `utils.js:205` |
 | `errors.too_many_uploads` | 未完成的上传过多，请稍后再试 | Too many unfinished uploads. Please try again later. | `utils.js:202` |
-| `errors.unauthorized` | 登录已失效，请重新登录 | Your session expired. Please sign in again. | `pages/AdminPage.jsx:588` |
+| `errors.unauthorized` | 登录已失效，请重新登录 | Your session expired. Please sign in again. | `pages/AdminPage.jsx:609` |
 | `errors.unsupported_type` | 不支持的文件类型（仅支持 JPG / PNG / HEIC / MP4 / MOV） | Unsupported file type (JPG, PNG, HEIC, MP4 or MOV only). | `utils.js:198` |
 | `errors.uploads_closed` | 上传已截止 | Uploads are closed. | `utils.js:194` |
 | `failure.image_decode_failed` | 图片解码失败 | Image decode failed | `utils.js:72` |
@@ -249,7 +253,7 @@
 | `guest.endedNotice` | 活动已结束 · 留言入口已关闭，照片与留言仍可浏览 | Event ended · Messages are closed, but photos and messages remain available. | `pages/GuestPage.jsx:1216` |
 | `guest.enterEvent` | 进入活动 | Enter event | `pages/GuestPage.jsx:68` |
 | `guest.eventEnded` | 活动已结束 | This event has ended | `pages/GuestPage.jsx:567` |
-| `guest.eventNotFound` | 活动不存在 | Event not found | `pages/AdminPage.jsx:1543` |
+| `guest.eventNotFound` | 活动不存在 | Event not found | `pages/AdminPage.jsx:1564` |
 | `guest.featured` | 精选 | Featured | `pages/GuestPage.jsx:1462` |
 | `guest.filterAll` | 全部 | All | `pages/GuestPage.jsx:1230` |
 | `guest.filterFeatured` | 只看精选 | Featured only | `pages/GuestPage.jsx:1287` |
@@ -283,7 +287,7 @@
 | `guest.openSub` | 现场的照片和视频都在这里，上传后立刻上墙 | Photos and videos from the event are all here, live on the wall right after upload. | `pages/GuestPage.jsx:1071` |
 | `guest.passcodeLabel` | 活动口令 | Event passcode | `pages/GuestPage.jsx:55` |
 | `guest.passcodePlaceholder` | 请输入主持人分享的口令 | Enter the passcode shared by the host | `pages/GuestPage.jsx:61` |
-| `guest.passcodeProtected` | 口令保护 | Passcode protected | `pages/AdminPage.jsx:1088` |
+| `guest.passcodeProtected` | 口令保护 | Passcode protected | `pages/AdminPage.jsx:1109` |
 | `guest.passcodeRequired` | 请输入活动口令 | Enter the event passcode | `pages/GuestPage.jsx:582` |
 | `guest.pendingFailed` | 处理失败 | Processing failed | `pages/GuestPage.jsx:1367` |
 | `guest.pendingProcessingAlt` | 上传处理中 | Upload processing | `pages/GuestPage.jsx:1360` |
@@ -311,7 +315,7 @@
 | `guest.unlikeAria` | 取消点赞 | Unlike | `components/Lightbox.jsx:553` |
 | `guest.uploadCta` | 上传我的照片 | Upload my photos | `pages/GuestPage.jsx:1077` |
 | `guest.uploadFirst` | 去上传第一张 | Upload the first one | `pages/GuestPage.jsx:1541` |
-| `guest.verifying` | 验证中… | Checking… | `pages/AdminPage.jsx:104` |
+| `guest.verifying` | 验证中… | Checking… | `pages/AdminPage.jsx:105` |
 | `guest.viewAll` | 查看全部 | View all | `pages/GuestPage.jsx:1526` |
 | `guest.viewScreenCta` | 看大屏轮播 | View slideshow | `pages/GuestPage.jsx:1081` |
 | `guest.viewUploaderPhoto` | 查看 {name} 的照片 | View {name}'s photo | `pages/GuestPage.jsx:1431` |
@@ -379,19 +383,26 @@
 | `share.lan` | 局域网 | LAN | `utils.js:165` |
 | `share.public` | 公网 | Public | `utils.js:169` |
 | `theme.afterglow` | 追忆 | Afterglow | `themes.js:5` |
+| `theme.afterglowDesc` | 余晖暖调 · 默认 | Warm sunset glow · Default | `themes.js:13` |
 | `theme.annual` | 年会 | Annual | `themes.js:9` |
+| `theme.annualDesc` | 深蓝鎏金 | Navy & gilded gold | `themes.js:17` |
 | `theme.birthday` | 生日 | Birthday | `themes.js:7` |
+| `theme.birthdayDesc` | 明快彩色 | Bright and colorful | `themes.js:15` |
 | `theme.label` | 活动主题 | Event theme | `themes.js` |
 | `theme.party` | 聚会 | Party | `themes.js:6` |
+| `theme.partyDesc` | 暖金派对 | Warm golden party | `themes.js:14` |
 | `theme.wedding` | 婚礼 | Wedding | `themes.js:8` |
-| `themeMusic.copyrightNote` | 音乐版权责任由主持人承担 | The host is responsible for music copyright | `components/ThemeMusicControl.jsx:109` |
-| `themeMusic.globalNote` | 将应用到该主题的所有活动 | Applies to all events using this theme | `components/ThemeMusicControl.jsx:109` |
-| `themeMusic.label` | 主题音乐 | Theme music | `components/ThemeMusicControl.jsx:71` |
-| `themeMusic.remove` | 移除 | Remove | `components/ThemeMusicControl.jsx:104` |
-| `themeMusic.replace` | 更换音乐 | Replace music | `components/ThemeMusicControl.jsx:94` |
-| `themeMusic.unset` | 未设置 | Not set | `components/ThemeMusicControl.jsx:79` |
-| `themeMusic.upload` | 上传音乐 | Upload music | `components/ThemeMusicControl.jsx:95` |
-| `themeMusic.working` | 处理中… | Working… | `components/ThemeMusicControl.jsx:92` |
+| `theme.weddingDesc` | 奶油香槟金 | Cream & champagne gold | `themes.js:16` |
+| `themeMusic.applyNote` | 上传后将应用到该主题的所有活动，新活动自动沿用 | Applies to every event using this theme; new events inherit it automatically | `components/ThemeMusicControl.jsx:87` |
+| `themeMusic.copyrightNote` | 音乐版权责任由主持人承担 | The host is responsible for music copyright | `components/ThemeMusicControl.jsx:87` |
+| `themeMusic.forTheme` | {theme}主题音乐 | {theme} theme music | `components/ThemeMusicControl.jsx:80` |
+| `themeMusic.globalNote` | 将应用到该主题的所有活动 | Applies to all events using this theme | `themes.js` |
+| `themeMusic.label` | 主题音乐 | Theme music | `themes.js` |
+| `themeMusic.remove` | 移除 | Remove | `components/ThemeMusicControl.jsx:111` |
+| `themeMusic.replace` | 更换音乐 | Replace music | `components/ThemeMusicControl.jsx:101` |
+| `themeMusic.unset` | 未设置 | Not set | `components/ThemeMusicControl.jsx:42` |
+| `themeMusic.upload` | 上传音乐 | Upload music | `components/ThemeMusicControl.jsx:102` |
+| `themeMusic.working` | 处理中… | Working… | `components/ThemeMusicControl.jsx:99` |
 | `upload.chunkResumeOn` | 分片续传已开启 | Chunk resume enabled | `components/UploadPanel.jsx:168` |
 | `upload.closedBody` | 主持人已关闭本场活动的上传，感谢你的分享。下方画廊仍可继续浏览已上墙的照片和视频。 | The host closed uploads for this event. Thanks for sharing — you can still browse the photos and videos below. | `components/UploadPanel.jsx:349` |
 | `upload.closedTitle` | 上传已截止 | Uploads are closed | `components/UploadPanel.jsx:348` |
