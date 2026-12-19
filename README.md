@@ -28,7 +28,7 @@ on the gallery and big screen after metadata-safe processing.
 > backup. Keep your own copies; a backup script and restore steps are
 > in [DEPLOYMENT.md](DEPLOYMENT.md#backup-and-restore).
 
-## Status: v0.13.0 — likes, five themes with theme music, storage dashboard, iPhone Live Photos
+## Status: v0.13.0 — likes, five themes with theme music, storage dashboard, redesigned create panel
 
 The full chain works end to end: create event → QR upload → resumable
 chunked upload → background processing → gallery, big-screen slideshow
@@ -43,18 +43,21 @@ troubleshooting, verification scope) live in
 Captured from a local instance with synthetic demo data.
 
 ![Guest gallery on mobile — 宾客画廊（手机宽）](assets/screenshots/guest-gallery-mobile.png)
-*Guest gallery: masonry photos/live photos, guestbook, uploader filters.*
+*Guest gallery: masonry photos with likes, guestbook cards, uploader filters.*
 
 ![Upload queue — 上传队列](assets/screenshots/upload-queue.png)
 *Upload queue: per-file progress, processing states and retry.*
 
 ![Big screen — 大屏轮播](assets/screenshots/big-screen.png)
-*Big-screen slideshow with QR corner, progress bar and controls.*
+*Big-screen slideshow with danmaku guestbook, QR corner, like counts and controls.*
 
 <!-- T7 同步时替换为 OpenCode 新截的弹幕大屏图与英文宾客页图，文件名以 T7 提交为准 -->
 
 ![Host admin — 主持人后台](assets/screenshots/host-admin.png)
-*Host admin: QR code, stats, moderation and ZIP export.*
+*Host admin: invite QR code, theme & music settings, moderation and ZIP export.*
+
+![Create event — 创建活动](assets/screenshots/create-event.png)
+*Create event: grouped panel with theme swatch cards and per-theme music.*
 
 ## Features
 
@@ -71,8 +74,13 @@ Captured from a local instance with synthetic demo data.
   screen as danmaku (on by default, can be switched off).
 - **Files you can read without the app** — each event is a dated, named folder of originals with their original filenames; derived thumbnails live in a hidden `.published` cache that rebuilds itself. Upload quotas, expiring admin sessions and a trusted-proxy boundary guard the public upload link.
 - **Live photos** — Android Motion Photo (including the newer
-  Container format) and iPhone Live Photo pairing (same name, within
-  10 minutes, either arrival order).
+  Container format) plays in the gallery, verified on real Pixel
+  files. iPhone Live Photo pairing is experimental: iOS web pickers
+  send only the still frame, so guests must upload the photo and its
+  matching MOV together from the Files app; pairing matches on the
+  same base name with capture times within 10 seconds, in any
+  arrival order. Real-device MOV verification is still pending —
+  treat iPhone motion as best-effort, Android as the supported path.
 - **Privacy by default** — originals are never served statically;
   published images strip GPS and device metadata by default (strict
   allow-list). Each event can opt out at creation time; the choice is

@@ -57,7 +57,7 @@ and upload. Everything is stored in the two local folders above
 back those up and you have backed up Afterglow.
 
 Prefer pinning a version? Use a release tag instead of `latest`, e.g.
-`docker.io/zangle/afterglow:0.12.0`.
+`docker.io/zangle/afterglow:0.13.0`.
 
 ## What it does
 
@@ -67,9 +67,11 @@ Prefer pinning a version? Use a release tag instead of `latest`, e.g.
   chunk uploads with stall detection and automatic retries, works on
   flaky venue Wi-Fi and mobile networks.
 - **Files you can read without the app** — each event is a dated, named folder of originals with their original filenames; derived thumbnails live in a hidden `.published` cache that rebuilds itself. Upload quotas, expiring admin sessions and a trusted-proxy boundary guard the public upload link.
-- **Live photos** — Android Motion Photos and iPhone Live Photos are
-  paired and play in the gallery; the big screen shows their static
-  frames.
+- **Live photos** — Android Motion Photos play in the gallery
+  (verified on real Pixel files); the big screen shows their static
+  frames. iPhone Live Photo pairing is experimental and best-effort:
+  guests must upload the photo and its matching MOV together from the
+  Files app, matched on base name within a 10-second capture window.
 - **Metadata-safe processing** — per-event switch (default on) strips
   GPS and device metadata with a strict allow-list before anything is
   published.
@@ -93,16 +95,19 @@ Prefer pinning a version? Use a release tag instead of `latest`, e.g.
 Captured from a local instance with synthetic demo data.
 
 ![Guest gallery on mobile](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/guest-gallery-mobile.png)
-*Guest gallery on mobile: rotating hero with danmaku, masonry photos/live photos, uploader filters.*
+*Guest gallery on mobile: masonry photos with likes, guestbook cards, uploader filters.*
 
 ![Upload queue](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/upload-queue.png)
 *Guest upload queue: per-file progress, processing states and retry.*
 
 ![Big screen](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/big-screen.png)
-*Big-screen slideshow: featured photos with danmaku messages, QR corner, progress bar.*
+*Big-screen slideshow: danmaku messages, QR corner, like counts, progress bar.*
 
 ![Host admin](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/host-admin.png)
-*Host admin: QR code, stats, featured picks, guestbook moderation, ZIP export.*
+*Host admin: invite QR code, theme & music settings, moderation, ZIP export.*
+
+![Create event](https://raw.githubusercontent.com/Zangle-0/afterglow/main/assets/screenshots/create-event.png)
+*Create event: grouped panel with theme swatch cards and per-theme music.*
 
 ## Tags and architectures
 
