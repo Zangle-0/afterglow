@@ -37,7 +37,7 @@
   --rgb-242-178-92: 242 178 92;
   --rgb-201-179-148: 201 179 148;
   --rgb-230-160-141: 230 160 141;
-  --rgb-240-160-139: 240 160 139;
+  --rgb-240-160-139: 255 180 160;
   --rgb-240-192-138: 240 192 138;
   --rgb-216-197-162: 216 197 162;
   --rgb-185-228-170: 185 228 170;
@@ -160,6 +160,15 @@
   --line2: rgb(var(--rgb-247-239-225) / 0.12);
   --ok: var(--c-8fc97f);
   --bad: var(--c-e07a5f);
+  --input-bg: rgb(var(--rgb-0-0-0) / 0.32);
+  --input-text: var(--cream);
+  --input-placeholder: var(--c-7f6b52);
+  --like-text: var(--ember);
+  --warn-banner-text: var(--c-f1c3b3);
+  --warn-banner-strong: var(--c-ffd9cc);
+  --archived-banner-text: var(--c-f3d8b0);
+  --pill-ok-text: var(--c-b9e4aa);
+  --pill-bad-text: var(--c-f0a08b);
   --r: 18px;
   --serif: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
   --sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -168,16 +177,16 @@
 /* Theme preset: party */
 :root[data-theme="party"] {
   --rgb-0-0-0: 0 0 0;
-  --rgb-5-3-2: 255 255 255;
-  --rgb-8-5-3: 255 255 255;
-  --rgb-12-7-3: 255 255 255;
-  --rgb-14-8-3: 255 255 255;
-  --rgb-15-9-4: 255 255 255;
+  --rgb-5-3-2: 5 3 2;
+  --rgb-8-5-3: 8 5 3;
+  --rgb-12-7-3: 12 7 3;
+  --rgb-14-8-3: 14 8 3;
+  --rgb-15-9-4: 20 10 8;
   --rgb-23-16-9: 255 255 255;
-  --rgb-30-12-7: 255 255 255;
-  --rgb-26-16-8: 255 255 255;
-  --rgb-29-19-8: 255 255 255;
-  --rgb-32-21-11: 255 255 255;
+  --rgb-30-12-7: 20 10 8;
+  --rgb-26-16-8: 20 10 8;
+  --rgb-29-19-8: 20 10 8;
+  --rgb-32-21-11: 20 10 8;
   --rgb-33-22-9: 255 255 255;
   --rgb-38-26-14: 49 24 16;
   --rgb-42-26-12: 54 21 13;
@@ -191,13 +200,13 @@
   --rgb-90-64-34: 100 52 34;
   --rgb-154-77-23: 167 40 19;
   --rgb-179-64-42: 190 38 54;
-  --rgb-138-107-66: 146 89 65;
-  --rgb-127-107-82: 133 97 83;
+  --rgb-138-107-66: 108 68 45;
+  --rgb-127-107-82: 170 146 130;
   --rgb-201-95-38: 213 47 32;
-  --rgb-160-124-70: 168 101 68;
+  --rgb-160-124-70: 116 78 45;
   --rgb-111-159-97: 130 163 98;
   --rgb-154-132-101: 158 120 102;
-  --rgb-185-141-84: 190 115 83;
+  --rgb-185-141-84: 122 88 45;
   --rgb-232-131-58: 239 82 54;
   --rgb-224-122-95: 230 92 100;
   --rgb-143-201-127: 164 205 126;
@@ -227,25 +236,56 @@
   --rgb-249-240-220: 255 255 255;
   --rgb-247-239-225: 255 255 255;
   --rgb-251-246-234: 255 255 255;
-  --rgb-255-247-234: 255 255 255;
+  --rgb-255-247-234: 255 247 234;
   --rgb-255-255-255: 255 255 255;
   --qr-dark: rgb(42 15 22);
   --qr-light: rgb(255 241 228);
+  /* U-2: canvas semantic tokens (light canvas; card surfaces override below). */
+  --ink: rgb(255 255 255);
+  --ink2: rgb(255 255 255);
+  --cream: rgb(59 29 20);
+  --txt: rgb(69 39 29);
+  --mut: rgb(106 73 57);
+  --dim: rgb(112 82 65);
+  --amber: rgb(178 50 36);
+  --amber2: rgb(157 45 28);
+  --ember: rgb(160 36 28);
+  --ok: rgb(35 102 61);
+  --bad: rgb(172 45 42);
+  --input-bg: rgb(255 255 255 / 0.72);
+  --input-text: rgb(69 39 29);
+  --input-placeholder: rgb(100 68 52);
+  --warn-banner-text: rgb(140 50 36);
+  --warn-banner-strong: rgb(116 34 24);
+  --pill-ok-text: rgb(35 102 61);
+  --pill-bad-text: rgb(172 45 42);
+  --archived-banner-text: rgb(120 73 18);
+
+  /* U-2: light text palette for dark cards/panels in this theme. */
+  --on-card-ink: 20 10 8;
+  --on-card-cream: 255 251 245;
+  --on-card-txt: 245 236 220;
+  --on-card-mut: 212 178 158;
+  --on-card-dim: 198 164 143;
+  --on-card-accent: 248 146 98;
+  --on-card-ok: 168 220 140;
+  --on-card-bad: 245 150 150;
+  --on-card-placeholder: 170 146 130;
 }
 
 /* Theme preset: birthday */
 :root[data-theme="birthday"] {
   --rgb-0-0-0: 0 0 0;
-  --rgb-5-3-2: 255 255 255;
-  --rgb-8-5-3: 255 255 255;
-  --rgb-12-7-3: 255 255 255;
-  --rgb-14-8-3: 255 255 255;
-  --rgb-15-9-4: 255 255 255;
+  --rgb-5-3-2: 5 3 2;
+  --rgb-8-5-3: 8 5 3;
+  --rgb-12-7-3: 12 7 3;
+  --rgb-14-8-3: 14 8 3;
+  --rgb-15-9-4: 21 13 4;
   --rgb-23-16-9: 255 255 255;
-  --rgb-30-12-7: 255 255 255;
-  --rgb-26-16-8: 255 255 255;
-  --rgb-29-19-8: 255 255 255;
-  --rgb-32-21-11: 255 255 255;
+  --rgb-30-12-7: 21 13 4;
+  --rgb-26-16-8: 21 13 4;
+  --rgb-29-19-8: 21 13 4;
+  --rgb-32-21-11: 21 13 4;
   --rgb-33-22-9: 255 255 255;
   --rgb-38-26-14: 51 32 12;
   --rgb-42-26-12: 57 31 9;
@@ -257,15 +297,15 @@
   --rgb-67-48-26: 83 55 22;
   --rgb-95-44-8: 115 48 0;
   --rgb-90-64-34: 109 71 28;
-  --rgb-154-77-23: 189 79 2;
+  --rgb-154-77-23: 158 65 5;
   --rgb-179-64-42: 214 52 21;
-  --rgb-138-107-66: 160 116 58;
-  --rgb-127-107-82: 143 115 80;
+  --rgb-138-107-66: 112 74 34;
+  --rgb-127-107-82: 180 154 124;
   --rgb-201-95-38: 241 93 13;
-  --rgb-160-124-70: 186 135 59;
+  --rgb-160-124-70: 114 78 36;
   --rgb-111-159-97: 115 174 97;
   --rgb-154-132-101: 168 141 102;
-  --rgb-185-141-84: 205 150 80;
+  --rgb-185-141-84: 120 88 38;
   --rgb-232-131-58: 255 137 51;
   --rgb-224-122-95: 246 123 90;
   --rgb-143-201-127: 147 217 128;
@@ -295,25 +335,56 @@
   --rgb-249-240-220: 255 255 255;
   --rgb-247-239-225: 255 255 255;
   --rgb-251-246-234: 255 255 255;
-  --rgb-255-247-234: 255 255 255;
+  --rgb-255-247-234: 255 247 234;
   --rgb-255-255-255: 255 255 255;
   --qr-dark: rgb(27 20 58);
   --qr-light: rgb(255 244 255);
+  /* U-2: canvas semantic tokens (light canvas; card surfaces override below). */
+  --ink: rgb(255 255 255);
+  --ink2: rgb(255 255 255);
+  --cream: rgb(57 31 9);
+  --txt: rgb(70 47 29);
+  --mut: rgb(108 79 48);
+  --dim: rgb(112 86 56);
+  --amber: rgb(176 78 10);
+  --amber2: rgb(146 75 8);
+  --ember: rgb(158 63 7);
+  --ok: rgb(42 108 57);
+  --bad: rgb(170 54 24);
+  --input-bg: rgb(255 255 255 / 0.72);
+  --input-text: rgb(70 47 29);
+  --input-placeholder: rgb(103 79 52);
+  --warn-banner-text: rgb(143 58 30);
+  --warn-banner-strong: rgb(116 38 16);
+  --pill-ok-text: rgb(42 108 57);
+  --pill-bad-text: rgb(170 54 24);
+  --archived-banner-text: rgb(112 70 14);
+
+  /* U-2: light text palette for dark cards/panels in this theme. */
+  --on-card-ink: 21 13 4;
+  --on-card-cream: 255 250 240;
+  --on-card-txt: 250 240 220;
+  --on-card-mut: 225 197 165;
+  --on-card-dim: 210 183 151;
+  --on-card-accent: 255 193 110;
+  --on-card-ok: 168 236 152;
+  --on-card-bad: 255 155 135;
+  --on-card-placeholder: 185 160 128;
 }
 
 /* Theme preset: wedding */
 :root[data-theme="wedding"] {
   --rgb-0-0-0: 24 18 12;
-  --rgb-5-3-2: 235 228 219;
-  --rgb-8-5-3: 234 227 218;
-  --rgb-12-7-3: 233 226 216;
-  --rgb-14-8-3: 232 225 215;
-  --rgb-15-9-4: 232 224 214;
+  --rgb-5-3-2: 5 3 2;
+  --rgb-8-5-3: 8 5 3;
+  --rgb-12-7-3: 12 7 3;
+  --rgb-14-8-3: 14 8 3;
+  --rgb-15-9-4: 34 27 18;
   --rgb-23-16-9: 229 220 208;
-  --rgb-30-12-7: 228 218 206;
-  --rgb-26-16-8: 228 219 208;
-  --rgb-29-19-8: 228 218 206;
-  --rgb-32-21-11: 226 216 204;
+  --rgb-30-12-7: 34 27 18;
+  --rgb-26-16-8: 34 27 18;
+  --rgb-29-19-8: 34 27 18;
+  --rgb-32-21-11: 34 27 18;
   --rgb-33-22-9: 226 217 204;
   --rgb-38-26-14: 72 60 41;
   --rgb-42-26-12: 75 60 37;
@@ -327,61 +398,92 @@
   --rgb-90-64-34: 71 60 41;
   --rgb-154-77-23: 92 70 36;
   --rgb-179-64-42: 95 55 47;
-  --rgb-138-107-66: 85 73 51;
-  --rgb-127-107-82: 86 73 52;
+  --rgb-138-107-66: 95 75 48;
+  --rgb-127-107-82: 180 160 136;
   --rgb-201-95-38: 104 80 44;
-  --rgb-160-124-70: 91 77 54;
+  --rgb-160-124-70: 104 80 50;
   --rgb-111-159-97: 66 96 57;
   --rgb-154-132-101: 96 81 57;
-  --rgb-185-141-84: 99 84 59;
+  --rgb-185-141-84: 112 86 48;
   --rgb-232-131-58: 121 90 43;
-  --rgb-224-122-95: 119 68 55;
-  --rgb-143-201-127: 76 110 66;
-  --rgb-242-178-92: 135 100 44;
+  --rgb-224-122-95: 224 122 95;
+  --rgb-143-201-127: 164 205 126;
+  --rgb-242-178-92: 230 184 120;
   --rgb-201-179-148: 114 97 69;
-  --rgb-230-160-141: 129 76 62;
-  --rgb-240-160-139: 137 72 55;
-  --rgb-240-192-138: 141 107 52;
-  --rgb-216-197-162: 120 103 72;
-  --rgb-185-228-170: 86 128 71;
-  --rgb-241-195-179: 145 110 60;
-  --rgb-232-213-178: 134 110 68;
-  --rgb-230-213-181: 132 109 71;
-  --rgb-243-209-177: 148 113 58;
-  --rgb-242-217-176: 147 114 58;
-  --rgb-243-216-176: 148 114 57;
-  --rgb-233-220-194: 133 112 75;
-  --rgb-236-220-191: 138 113 70;
-  --rgb-215-232-201: 102 131 79;
-  --rgb-241-223-188: 145 115 63;
-  --rgb-243-223-189: 148 116 61;
-  --rgb-255-227-187: 170 122 43;
-  --rgb-239-227-205: 140 115 74;
-  --rgb-255-217-204: 175 120 44;
-  --rgb-243-230-204: 147 118 67;
-  --rgb-245-236-220: 89 74 54;
-  --rgb-249-240-220: 88 72 53;
-  --rgb-247-239-225: 86 71 52;
-  --rgb-251-246-234: 81 67 48;
-  --rgb-255-247-234: 79 65 47;
+  --rgb-230-160-141: 230 160 141;
+  --rgb-240-160-139: 240 160 139;
+  --rgb-240-192-138: 240 192 138;
+  --rgb-216-197-162: 216 197 162;
+  --rgb-185-228-170: 200 230 167;
+  --rgb-241-195-179: 241 195 179;
+  --rgb-232-213-178: 232 213 178;
+  --rgb-230-213-181: 230 213 181;
+  --rgb-243-209-177: 243 209 177;
+  --rgb-242-217-176: 242 217 176;
+  --rgb-243-216-176: 243 216 176;
+  --rgb-233-220-194: 233 220 194;
+  --rgb-236-220-191: 236 220 191;
+  --rgb-215-232-201: 215 232 201;
+  --rgb-241-223-188: 241 223 188;
+  --rgb-243-223-189: 243 223 189;
+  --rgb-255-227-187: 255 227 187;
+  --rgb-239-227-205: 239 227 205;
+  --rgb-255-217-204: 255 217 204;
+  --rgb-243-230-204: 243 230 204;
+  --rgb-245-236-220: 245 236 220;
+  --rgb-249-240-220: 249 240 220;
+  --rgb-247-239-225: 247 239 225;
+  --rgb-251-246-234: 251 246 234;
+  --rgb-255-247-234: 255 247 234;
   --rgb-255-255-255: 255 255 255;
   --qr-dark: rgb(var(--rgb-67-48-26));
   --qr-light: rgb(var(--rgb-251-246-234));
+  /* U-2: canvas semantic tokens (light canvas; card surfaces override below). */
+  --ink: rgb(229 220 208);
+  --ink2: rgb(226 217 204);
+  --cream: rgb(72 60 41);
+  --txt: rgb(82 68 48);
+  --mut: rgb(88 74 53);
+  --dim: rgb(94 80 58);
+  --amber: rgb(121 90 43);
+  --amber2: rgb(102 73 32);
+  --ember: rgb(104 80 44);
+  --ok: rgb(42 92 58);
+  --bad: rgb(140 52 38);
+  --input-bg: rgb(255 255 255 / 0.55);
+  --input-text: rgb(82 68 48);
+  --input-placeholder: rgb(88 74 53);
+  --warn-banner-text: rgb(128 52 38);
+  --warn-banner-strong: rgb(104 36 24);
+  --pill-ok-text: rgb(42 92 58);
+  --pill-bad-text: rgb(140 52 38);
+  --archived-banner-text: rgb(105 68 24);
+
+  /* U-2: light text palette for dark cards/panels in this theme. */
+  --on-card-ink: 34 27 18;
+  --on-card-cream: 251 246 234;
+  --on-card-txt: 245 236 220;
+  --on-card-mut: 216 193 160;
+  --on-card-dim: 205 180 146;
+  --on-card-accent: 240 196 132;
+  --on-card-ok: 185 228 170;
+  --on-card-bad: 255 180 160;
+  --on-card-placeholder: 180 160 136;
 }
 
 /* Theme preset: annual */
 :root[data-theme="annual"] {
   --rgb-0-0-0: 0 0 0;
-  --rgb-5-3-2: 255 255 255;
-  --rgb-8-5-3: 255 255 255;
-  --rgb-12-7-3: 255 255 255;
-  --rgb-14-8-3: 255 255 255;
-  --rgb-15-9-4: 255 255 255;
+  --rgb-5-3-2: 5 3 2;
+  --rgb-8-5-3: 8 5 3;
+  --rgb-12-7-3: 12 7 3;
+  --rgb-14-8-3: 14 8 3;
+  --rgb-15-9-4: 15 17 24;
   --rgb-23-16-9: 255 255 255;
-  --rgb-30-12-7: 255 255 255;
-  --rgb-26-16-8: 255 255 255;
-  --rgb-29-19-8: 255 255 255;
-  --rgb-32-21-11: 255 255 255;
+  --rgb-30-12-7: 15 17 24;
+  --rgb-26-16-8: 15 17 24;
+  --rgb-29-19-8: 15 17 24;
+  --rgb-32-21-11: 15 17 24;
   --rgb-33-22-9: 255 255 255;
   --rgb-38-26-14: 43 33 18;
   --rgb-42-26-12: 46 32 16;
@@ -393,15 +495,15 @@
   --rgb-67-48-26: 68 54 30;
   --rgb-95-44-8: 93 54 14;
   --rgb-90-64-34: 89 70 38;
-  --rgb-154-77-23: 146 89 31;
+  --rgb-154-77-23: 128 76 25;
   --rgb-179-64-42: 168 79 50;
-  --rgb-138-107-66: 132 111 70;
-  --rgb-127-107-82: 123 109 84;
+  --rgb-138-107-66: 104 82 46;
+  --rgb-127-107-82: 180 165 140;
   --rgb-201-95-38: 188 109 47;
-  --rgb-160-124-70: 152 128 74;
+  --rgb-160-124-70: 108 84 46;
   --rgb-111-159-97: 106 152 98;
   --rgb-154-132-101: 148 133 102;
-  --rgb-185-141-84: 177 146 86;
+  --rgb-185-141-84: 116 88 44;
   --rgb-232-131-58: 220 143 62;
   --rgb-224-122-95: 214 131 96;
   --rgb-143-201-127: 134 194 125;
@@ -431,12 +533,87 @@
   --rgb-249-240-220: 255 255 255;
   --rgb-247-239-225: 255 255 255;
   --rgb-251-246-234: 255 255 255;
-  --rgb-255-247-234: 255 255 255;
+  --rgb-255-247-234: 255 247 234;
   --rgb-255-255-255: 255 255 255;
   --qr-dark: rgb(14 26 43);
   --qr-light: rgb(246 238 220);
+  /* U-2: canvas semantic tokens (light canvas; card surfaces override below). */
+  --ink: rgb(255 255 255);
+  --ink2: rgb(255 255 255);
+  --cream: rgb(43 33 18);
+  --txt: rgb(59 51 39);
+  --mut: rgb(94 82 62);
+  --dim: rgb(100 89 70);
+  --amber: rgb(145 86 30);
+  --amber2: rgb(109 79 25);
+  --ember: rgb(130 74 25);
+  --ok: rgb(42 101 83);
+  --bad: rgb(158 56 45);
+  --input-bg: rgb(255 255 255 / 0.72);
+  --input-text: rgb(59 51 39);
+  --input-placeholder: rgb(96 84 64);
+  --warn-banner-text: rgb(137 55 38);
+  --warn-banner-strong: rgb(111 36 24);
+  --pill-ok-text: rgb(42 101 83);
+  --pill-bad-text: rgb(158 56 45);
+  --archived-banner-text: rgb(108 72 20);
+
+  /* U-2: light text palette for dark cards/panels in this theme. */
+  --on-card-ink: 15 17 24;
+  --on-card-cream: 255 251 240;
+  --on-card-txt: 245 236 215;
+  --on-card-mut: 215 201 170;
+  --on-card-dim: 201 185 154;
+  --on-card-accent: 236 193 108;
+  --on-card-ok: 173 221 164;
+  --on-card-bad: 238 160 140;
+  --on-card-placeholder: 184 168 140;
 }
 
+
+/* U-2: dark card/surface scopes for the light-canvas presets.
+   The light themes keep a light page canvas, while cards/panels keep a dark
+   surface.  Re-map the semantic text tokens on dark surfaces as a group so
+   every component inside them inherits the readable light palette. */
+:root:is([data-theme="party"], [data-theme="birthday"], [data-theme="wedding"], [data-theme="annual"]) :is(
+  .panel,
+  .card,
+  .message-composer,
+  .gate-card,
+  .state-card,
+  .state-box,
+  .admin-login-card,
+  .screen-page,
+  .lb,
+  .hero,
+  .toast
+) {
+  --rgb-23-16-9: var(--on-card-ink);
+  --cream: rgb(var(--on-card-cream));
+  --txt: rgb(var(--on-card-txt));
+  --mut: rgb(var(--on-card-mut));
+  --dim: rgb(var(--on-card-dim));
+  --amber2: rgb(var(--on-card-accent));
+  --ok: rgb(var(--on-card-ok));
+  --bad: rgb(var(--on-card-bad));
+  --input-bg: rgb(var(--rgb-0-0-0) / 0.32);
+  --input-text: rgb(var(--on-card-cream));
+  --input-placeholder: rgb(var(--on-card-placeholder));
+  --like-text: rgb(var(--on-card-accent));
+  --warn-banner-text: var(--c-f1c3b3);
+  --warn-banner-strong: var(--c-ffd9cc);
+  --archived-banner-text: var(--c-f3d8b0);
+  --pill-ok-text: rgb(var(--on-card-ok));
+  --pill-bad-text: rgb(var(--on-card-bad));
+}
+
+:root:is([data-theme="party"], [data-theme="birthday"], [data-theme="wedding"], [data-theme="annual"]) .hero.no-bg {
+  background: var(--panel);
+}
+
+:root:is([data-theme="party"], [data-theme="birthday"], [data-theme="wedding"], [data-theme="annual"]) .hero::after {
+  background: linear-gradient(180deg, rgb(var(--rgb-23-16-9) / 0.42), rgb(var(--rgb-23-16-9) / 0.05) 38%, rgb(var(--rgb-23-16-9) / 0.55) 72%, var(--panel) 100%);
+}
 
 * {
   box-sizing: border-box;
@@ -681,7 +858,7 @@ code {
 
 .pill.ok {
   background: rgb(var(--rgb-143-201-127) / 0.16);
-  color: var(--c-b9e4aa);
+  color: var(--pill-ok-text);
   border: 1px solid rgb(var(--rgb-143-201-127) / 0.35);
 }
 
@@ -699,7 +876,7 @@ code {
 
 .pill.bad {
   background: rgb(var(--rgb-224-122-95) / 0.16);
-  color: var(--c-f0a08b);
+  color: var(--pill-bad-text);
   border: 1px solid rgb(var(--rgb-224-122-95) / 0.4);
 }
 
@@ -1204,11 +1381,11 @@ code {
 .gate-form input,
 .uploader-search input {
   width: 100%;
-  background: rgb(var(--rgb-0-0-0) / 0.32);
+  background: var(--input-bg);
   border: 1px solid var(--line2);
   border-radius: 13px;
   padding: 12px 15px;
-  color: var(--cream);
+  color: var(--input-text);
   font-size: 15.5px;
   outline: none;
   transition: border-color 0.2s ease;
@@ -1219,7 +1396,7 @@ code {
 .login-form input::placeholder,
 .gate-form input::placeholder,
 .uploader-search input::placeholder {
-  color: var(--c-7f6b52);
+  color: var(--input-placeholder);
 }
 
 .field input:focus,
@@ -2633,7 +2810,7 @@ code {
   align-items: baseline;
   background: rgb(var(--rgb-224-122-95) / 0.12);
   border: 1px solid rgb(var(--rgb-224-122-95) / 0.38);
-  color: var(--c-f1c3b3);
+  color: var(--warn-banner-text);
   border-radius: 14px;
   padding: 12px 16px;
   font-size: 13.5px;
@@ -2642,7 +2819,7 @@ code {
 
 .warning-banner strong,
 .failed-banner strong {
-  color: var(--c-ffd9cc);
+  color: var(--warn-banner-strong);
   white-space: nowrap;
 }
 
@@ -3827,11 +4004,11 @@ code {
 
 .field textarea {
   width: 100%;
-  background: rgb(var(--rgb-0-0-0) / 0.32);
+  background: var(--input-bg);
   border: 1px solid var(--line2);
   border-radius: 13px;
   padding: 11px 14px;
-  color: var(--cream);
+  color: var(--input-text);
   font-size: 15px;
   outline: none;
   line-height: 1.55;
@@ -3841,7 +4018,7 @@ code {
 }
 
 .field textarea::placeholder {
-  color: var(--c-7f6b52);
+  color: var(--input-placeholder);
 }
 
 .field textarea:focus {
@@ -4052,7 +4229,7 @@ code {
   flex-wrap: wrap;
   background: rgb(var(--rgb-242-178-92) / 0.1);
   border: 1px solid rgb(var(--rgb-242-178-92) / 0.38);
-  color: var(--c-f3d8b0);
+  color: var(--archived-banner-text);
   border-radius: 14px;
   padding: 12px 16px;
   font-size: 13.5px;
@@ -4615,7 +4792,7 @@ select:focus-visible { outline: 2px solid var(--amber2); outline-offset: 2px; }
 .lb-like:hover { color: var(--amber2); border-color: var(--line); }
 .card-like.on,
 .lb-like.on {
-  color: var(--ember);
+  color: var(--like-text);
   border-color: rgb(var(--rgb-232-131-58) / 0.5);
   background: rgb(var(--rgb-232-131-58) / 0.14);
 }
