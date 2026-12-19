@@ -129,6 +129,7 @@ LABEL org.opencontainers.image.title="追忆 Afterglow" \
       org.afterglow.x264.commit="${X264_COMMIT}"
 
 ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
     CONFIG_DIR=/app/config \
     UPLOAD_DIR=/app/data \
     PORT=8000
@@ -142,13 +143,19 @@ COPY --from=ffmpeg-builder /out/ffmpeg /out/ffprobe /usr/local/bin/
 # dependency layer instead of reinstalling every package.
 COPY pyproject.toml README.md ./
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install $(python -c "import tomllib; print(' '.join(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']))")
+    pip install --no-compile $(python -c "import tomllib; print(' '.join(tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']))") \
+    && find /usr/local/lib/python3.12/site-packages -type d -name __pycache__ -prune -exec rm -rf {} +
 
 COPY afterglow ./afterglow
 COPY --from=frontend /app/afterglow/static ./afterglow/static
 COPY third-party ./third-party
 
-RUN pip install --no-cache-dir --no-deps . \
+RUN pip install --no-cache-dir --no-compile --no-deps . \
+    && python -m pip uninstall -y pip setuptools wheel \
+    && rm -rf /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.12 \
+              /app/build /app/afterglow.egg-info \
+    && find /app /usr/local/lib/python3.12 -type d -name __pycache__ -prune -exec rm -rf {} + \
+    && find /app /usr/local/lib/python3.12 -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete \
     && mkdir -p /app/config /app/data \
     && useradd --create-home --uid 10001 appuser \
     && chown -R appuser:appuser /app
