@@ -57,7 +57,7 @@ and upload. Everything is stored in the two local folders above
 back those up and you have backed up Afterglow.
 
 Prefer pinning a version? Use a release tag instead of `latest`, e.g.
-`docker.io/zangle/afterglow:0.13.0`.
+`docker.io/zangle/afterglow:0.13.1`.
 
 ## What it does
 

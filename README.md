@@ -28,7 +28,7 @@ on the gallery and big screen after metadata-safe processing.
 > backup. Keep your own copies; a backup script and restore steps are
 > in [DEPLOYMENT.md](DEPLOYMENT.md#backup-and-restore).
 
-## Status: v0.13.0 — likes, five themes with theme music, storage dashboard, redesigned create panel
+## Status: v0.13.1 — wedding theme contrast fix (on v0.13.0: likes, five themes with theme music, storage dashboard, redesigned create panel)
 
 The full chain works end to end: create event → QR upload → resumable
 chunked upload → background processing → gallery, big-screen slideshow
