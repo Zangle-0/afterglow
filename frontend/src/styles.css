@@ -238,8 +238,8 @@
   --rgb-251-246-234: 255 255 255;
   --rgb-255-247-234: 255 247 234;
   --rgb-255-255-255: 255 255 255;
-  --qr-dark: rgb(42 15 22);
-  --qr-light: rgb(255 241 228);
+  --qr-dark: #2a0f16;
+  --qr-light: #fff1e4;
   /* U-2: canvas semantic tokens (light canvas; card surfaces override below). */
   --ink: rgb(255 255 255);
   --ink2: rgb(255 255 255);
@@ -337,8 +337,8 @@
   --rgb-251-246-234: 255 255 255;
   --rgb-255-247-234: 255 247 234;
   --rgb-255-255-255: 255 255 255;
-  --qr-dark: rgb(27 20 58);
-  --qr-light: rgb(255 244 255);
+  --qr-dark: #1b143a;
+  --qr-light: #fff4ff;
   /* U-2: canvas semantic tokens (light canvas; card surfaces override below). */
   --ink: rgb(255 255 255);
   --ink2: rgb(255 255 255);
@@ -436,8 +436,8 @@
   --rgb-251-246-234: 251 246 234;
   --rgb-255-247-234: 255 247 234;
   --rgb-255-255-255: 255 255 255;
-  --qr-dark: rgb(var(--rgb-67-48-26));
-  --qr-light: rgb(var(--rgb-251-246-234));
+  --qr-dark: #43301a;
+  --qr-light: #fbf6ea;
   /* U-2: canvas semantic tokens (light canvas; card surfaces override below). */
   --ink: rgb(229 220 208);
   --ink2: rgb(226 217 204);
@@ -535,8 +535,8 @@
   --rgb-251-246-234: 255 255 255;
   --rgb-255-247-234: 255 247 234;
   --rgb-255-255-255: 255 255 255;
-  --qr-dark: rgb(14 26 43);
-  --qr-light: rgb(246 238 220);
+  --qr-dark: #0e1a2b;
+  --qr-light: #f6eedc;
   /* U-2: canvas semantic tokens (light canvas; card surfaces override below). */
   --ink: rgb(255 255 255);
   --ink2: rgb(255 255 255);
@@ -3681,7 +3681,11 @@ code {
 
 .danmaku-screen {
   top: clamp(70px, 17vh, 170px);
-  --lane-h: clamp(34px, 4.3vh, 46px);
+  /* Lane height must track the font size (which scales with vw), not vh:
+     on wide screens the item (font * 1.35 + padding) outgrew a vh-based
+     lane and adjacent lanes overlapped. */
+  --danmaku-fs: clamp(19px, 2.6vw, 34px);
+  --lane-h: calc(var(--danmaku-fs) * 1.65);
 }
 
 .danmaku-hero {
@@ -3714,7 +3718,7 @@ code {
 }
 
 .danmaku-screen .danmaku-item {
-  font-size: clamp(19px, 2.6vw, 34px);
+  font-size: var(--danmaku-fs);
 }
 
 .danmaku-hero .danmaku-item {

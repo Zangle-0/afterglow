@@ -24,6 +24,15 @@ export default function QrCode({ value, size = 220, label, className = "" }) {
     };
     if (dark && light) options.color = { dark, light };
     QRCode.toDataURL(value, options)
+      .catch(() =>
+        // Theme colors the qrcode lib rejects (e.g. rgb() syntax) must
+        // never blank the QR: fall back to default black on white.
+        QRCode.toDataURL(value, {
+          width: size,
+          margin: 1,
+          errorCorrectionLevel: "M",
+        })
+      )
       .then((dataUrl) => {
         if (!cancelled) setSrc(dataUrl);
       })
