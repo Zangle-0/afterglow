@@ -351,12 +351,14 @@ def test_h4_concurrent_complete_has_single_upload(monkeypatch, tmp_path):
         init = _init(client, event_id, "race.jpg", len(payload))
         assert init.status_code == 201
         session_id = init.json()["session_id"]
-        put = client.put(
-            f"/api/v1/events/{event_id}/uploads/{session_id}/chunks/0",
-            content=payload,
-            headers={"Content-Type": "application/octet-stream"},
-        )
-        assert put.status_code == 200
+        chunk_size = init.json()["chunk_size"]
+        for index in range(0, len(payload), chunk_size):
+            put = client.put(
+                f"/api/v1/events/{event_id}/uploads/{session_id}/chunks/{index // chunk_size}",
+                content=payload[index : index + chunk_size],
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            assert put.status_code == 200
         db = Database(settings.db_path)
         original_claim = db.claim_session_complete
         barrier = threading.Barrier(2)
@@ -406,12 +408,14 @@ def test_h4_completing_busy_and_startup_recovery(monkeypatch, tmp_path):
         init = _init(client, event_id, "recover.jpg", len(payload))
         assert init.status_code == 201
         session_id = init.json()["session_id"]
-        put = client.put(
-            f"/api/v1/events/{event_id}/uploads/{session_id}/chunks/0",
-            content=payload,
-            headers={"Content-Type": "application/octet-stream"},
-        )
-        assert put.status_code == 200
+        chunk_size = init.json()["chunk_size"]
+        for index in range(0, len(payload), chunk_size):
+            put = client.put(
+                f"/api/v1/events/{event_id}/uploads/{session_id}/chunks/{index // chunk_size}",
+                content=payload[index : index + chunk_size],
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            assert put.status_code == 200
         db = Database(settings.db_path)
         db.set_session_state(session_id, "completing")
         busy = client.post(
