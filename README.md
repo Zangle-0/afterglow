@@ -42,6 +42,9 @@ troubleshooting, verification scope) live in
 
 Captured from a local instance with synthetic demo data.
 
+![Guest flow — scan, upload, browse the photo wall](assets/guest-flow.gif)
+*The guest flow: scan the QR code, pick photos, watch them land on the wall. No account, no app install.*
+
 ![Guest gallery on mobile — 宾客画廊（手机宽）](assets/screenshots/guest-gallery-mobile.png)
 *Guest gallery: masonry photos with likes, guestbook cards, uploader filters.*
 
