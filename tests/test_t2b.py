@@ -432,6 +432,33 @@ def test_video_hevc_mov_transcodes_to_h264(env, tmp_path):
     assert "location" not in tags.get("format", {}).get("tags", {})
 
 
+def test_video_10bit_hevc_transcodes_to_h264(env, tmp_path):
+    # HDR phone video is 10-bit HEVC; the shipped libx264 has no 10-bit
+    # support, so the preview transcode must convert to yuv420p first
+    # (2026-12-20 live-event failure: encoder refused the 10-bit input).
+    client, settings = env
+    login(client)
+    event_id = create_event(client)
+    src = tmp_path / "hdr.mp4"
+    ffmpeg_run(
+        "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10:duration=2",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+        "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1",
+        "-c:a", "aac", "-shortest", str(src),
+    )
+    resp = upload_raw(client, event_id, src, filename="hdr.mp4")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["published"] is True
+    db = Database(settings.db_path)
+    row = db.get_upload(resp.json()["upload_id"])
+    preview = db.get_variant(row["id"], "preview")
+    stream = ffprobe_json(
+        settings.data_dir / preview["path"], "stream=codec_name,pix_fmt"
+    )["streams"][0]
+    assert stream["codec_name"] == "h264"
+    assert stream["pix_fmt"] == "yuv420p"
+
+
 def test_video_rotation_applied_and_cleared(env, tmp_path):
     client, settings = env
     login(client)

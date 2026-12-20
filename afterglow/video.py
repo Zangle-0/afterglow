@@ -318,6 +318,10 @@ def transcode_preview(
         "-1",
         "-vf",
         SCALE,
+        # 10-bit sources (HDR phone video) must convert before libx264,
+        # which is built without 10-bit support in the shipped image.
+        "-pix_fmt",
+        "yuv420p",
         "-c:v",
         "libx264",
         "-crf",
