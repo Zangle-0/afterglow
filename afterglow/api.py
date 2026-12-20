@@ -1721,23 +1721,10 @@ def register_api_routes(
             return api_error(
                 403, "uploads_closed", "Uploads are closed for this event."
             )
-        total_chunks = sessions.chunk_count(
-            session["total_size"], session["chunk_size"]
-        )
-        received = set(
-            sessions.received_chunks(
-                settings.upload_dir, event_id, session_id, db=db
-            )
-        )
-        missing = [i for i in range(total_chunks) if i not in received]
-        if missing:
-            return api_error(
-                409,
-                "chunks_missing",
-                "Some chunks are missing.",
-                missing_chunks=missing,
-            )
-
+        # Claim before the missing-chunk check: a concurrent complete that
+        # wins the claim assembles and cleans the partial chunks, so a
+        # loser checking chunks first would see them vanish and wrongly
+        # report chunks_missing instead of session_busy.
         if not db.claim_session_complete(event_id, session_id):
             latest = db.get_upload_session(event_id, session_id)
             if latest is None:
@@ -1764,6 +1751,24 @@ def register_api_routes(
             current = db.get_upload_session(event_id, session_id)
             if current is not None and current["state"] == SESSION_COMPLETING:
                 db.set_session_state(session_id, SESSION_OPEN)
+
+        total_chunks = sessions.chunk_count(
+            session["total_size"], session["chunk_size"]
+        )
+        received = set(
+            sessions.received_chunks(
+                settings.upload_dir, event_id, session_id, db=db
+            )
+        )
+        missing = [i for i in range(total_chunks) if i not in received]
+        if missing:
+            release_session()
+            return api_error(
+                409,
+                "chunks_missing",
+                "Some chunks are missing.",
+                missing_chunks=missing,
+            )
 
         directory = sessions.partial_dir(
             settings.upload_dir, event_id, session_id, db=db
