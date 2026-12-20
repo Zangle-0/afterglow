@@ -861,7 +861,7 @@ def test_chunk_upload_out_of_order_duplicate_and_hash(env):
     assert init.status_code == 201
     body = init.json()
     assert set(body) == {"session_id", "chunk_size", "expires_at"}
-    assert body["chunk_size"] == 1048576
+    assert body["chunk_size"] == 262144
     session_id = body["session_id"]
     chunk_size = body["chunk_size"]
     chunks = [payload[i:i + chunk_size] for i in range(0, total, chunk_size)]
@@ -904,11 +904,11 @@ def test_chunk_resume_after_interruption(env):
     event_id = create_event(client)
     payload = b"\xff\xd8\xff\xe0" + b"Z" * (2_200_000) + b"\xff\xd9"
     total = len(payload)
-    chunk_size = 1048576
     init = init_upload(client, event_id, "resume.jpg", total, nickname="")
     session_id = init.json()["session_id"]
+    chunk_size = init.json()["chunk_size"]
     chunks = [payload[i:i + chunk_size] for i in range(0, total, chunk_size)]
-    assert len(chunks) == 3
+    assert len(chunks) >= 3
     assert put_chunk(client, event_id, session_id, 0, chunks[0]).status_code == 200
 
     # Client refreshes/reconnects: fetch received list from the server.
@@ -925,10 +925,10 @@ def test_chunk_resume_after_interruption(env):
     missing = complete_upload(client, event_id, session_id)
     assert missing.status_code == 409
     assert missing.json()["error"]["code"] == "chunks_missing"
-    assert missing.json()["error"]["missing_chunks"] == [1, 2]
+    assert missing.json()["error"]["missing_chunks"] == list(range(1, len(chunks)))
 
-    assert put_chunk(client, event_id, session_id, 1, chunks[1]).status_code == 200
-    assert put_chunk(client, event_id, session_id, 2, chunks[2]).status_code == 200
+    for index in range(1, len(chunks)):
+        assert put_chunk(client, event_id, session_id, index, chunks[index]).status_code == 200
     done = complete_upload(client, event_id, session_id)
     assert done.status_code == 201
     upload_id = done.json()["id"]
@@ -1297,7 +1297,10 @@ def test_portrait_chunk_upload_preview_720x1280(env, tmp_path):
     payload = src.read_bytes()
     init = init_upload(client, event_id, "portrait.mp4", len(payload))
     session_id = init.json()["session_id"]
-    assert put_chunk(client, event_id, session_id, 0, payload).status_code == 200
+    chunk_size = init.json()["chunk_size"]
+    for index in range(0, len(payload), chunk_size):
+        part = payload[index : index + chunk_size]
+        assert put_chunk(client, event_id, session_id, index // chunk_size, part).status_code == 200
     done = complete_upload(client, event_id, session_id)
     assert done.status_code == 201, done.text
     db = Database(settings.db_path)
@@ -1379,9 +1382,9 @@ def test_chunk_length_validation_missing_chunks_and_complete_idempotent(env):
     client, settings = env
     login(client)
     event_id = create_event(client)
-    chunk_size = 1048576
+    init = init_upload(client, event_id, "multi.jpg", 262144 + 10)
+    chunk_size = init.json()["chunk_size"]
     total = chunk_size + 10
-    init = init_upload(client, event_id, "multi.jpg", total)
     assert init.status_code == 201
     session_id = init.json()["session_id"]
 

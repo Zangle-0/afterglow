@@ -594,7 +594,7 @@ def test_d1_ready_at_migration_finalize_cursor_and_restore(monkeypatch, tmp_path
             app.state.worker._thread.join(timeout=5)
 
 
-# -- D-2 1MB chunks, legacy 4MB session, frontend XHR --------------------
+# -- D-2 256KB chunks, legacy 4MB session, frontend XHR --------------------
 
 
 def test_d2_chunk_size_and_legacy_4mb_session_complete(monkeypatch, tmp_path):
@@ -602,8 +602,8 @@ def test_d2_chunk_size_and_legacy_4mb_session_complete(monkeypatch, tmp_path):
     try:
         ev = _event(client, "chunks")
         init = init_upload(client, ev["id"], "a.jpg", 1024, "Alex")
-        assert init.json()["chunk_size"] == 1048576
-        assert sessions.CHUNK_SIZE == 1048576
+        assert init.json()["chunk_size"] == 262144
+        assert sessions.CHUNK_SIZE == 262144
         assert sessions.chunk_count(10, 4194304) == 1
         assert sessions.chunk_count(4194304 + 10, 4194304) == 2
 
@@ -649,8 +649,8 @@ def test_d2_chunk_size_and_legacy_4mb_session_complete(monkeypatch, tmp_path):
 def test_d2_frontend_xhr_stall_and_retry_static_contract():
     src = (ROOT / "frontend" / "src" / "upload.js").read_text(encoding="utf-8")
     assert "XMLHttpRequest" in src
-    assert "STALL_TIMEOUT_MS = 20000" in src
-    assert "MAX_RETRIES = 5" in src
+    assert "STALL_TIMEOUT_MS = 60000" in src
+    assert "MAX_RETRIES = 8" in src
     assert "1000 * 2 ** (retryIndex - 1)" in src
     assert "syncSessionBeforeRetry" in src
     assert "upload.notice.retryChunk" in src

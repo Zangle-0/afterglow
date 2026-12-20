@@ -25,7 +25,10 @@ from .db import (
     Database,
 )
 
-CHUNK_SIZE = 1024 * 1024  # 1048576 (1 MB), contract v1.4
+CHUNK_SIZE = 256 * 1024  # 262144 (256 KB): venue uplinks stall 1 MB chunks
+# (2026-12-20 live event: 1 MB chunks timed out repeatedly on weak mobile
+# signal while guests on better links succeeded). Sessions carry their own
+# chunk_size, so in-flight 1 MB sessions resume unchanged.
 LEGACY_CHUNK_SIZE = 4 * 1024 * 1024
 SESSION_TTL_HOURS = 24
 

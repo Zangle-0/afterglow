@@ -6,13 +6,16 @@ import {
 } from "./api.js";
 import { sleep } from "./utils.js";
 
-// D-2: one initial attempt + up to 5 automatic retries (backoff 1/2/4/8/16s).
-const MAX_RETRIES = 5;
+// D-2: one initial attempt + up to 8 automatic retries (backoff 1/2/4/8/16/32/32/32s).
+// Stall window is 60s: on weak venue uplinks a chunk can sit in the socket
+// buffer with no progress events while the server is still receiving, and a
+// 20s window aborted those transfers forever (2026-12-20 live event).
+const MAX_RETRIES = 8;
 const CHUNK_ATTEMPTS = 1 + MAX_RETRIES;
-const STALL_TIMEOUT_MS = 20000;
+const STALL_TIMEOUT_MS = 60000;
 
 function retryDelay(retryIndex) {
-  return 1000 * 2 ** (retryIndex - 1);
+  return Math.min(1000 * 2 ** (retryIndex - 1), 32000);
 }
 
 function isRetryable(err) {
