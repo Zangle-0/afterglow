@@ -4654,8 +4654,10 @@ code {
   }
   .lb-media img,
   .lb-video {
+    /* Viewport cap only: a percentage cap here is circular (the
+       wrap is sized by the media) and portrait photos overflowed
+       short landscape screens. */
     max-height: 100dvh;
-    max-height: 100%;
   }
   .lb-top button,
   .lb-top .lb-action {

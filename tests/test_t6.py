@@ -923,7 +923,11 @@ def test_frontend_polish_static_checks():
     # I-4 close text, I-5 dvh/max-height, I-8 animation, I-9 zoom/fullscreen
     assert "关闭 ✕" not in lightbox and "IconClose" not in lightbox
     assert "common.close" in lightbox
-    assert "max-height: 100%" in styles and "100dvh" in styles
+    # Lightbox media caps against the viewport, never a percentage of
+    # its content-sized parent (circular cap cropped portrait photos,
+    # found live 2026-12-20; the short-height block must not restore it).
+    assert "max-height: calc(100dvh - 190px)" in styles
+    assert "max-height: 100dvh;\n    max-height: 100%;" not in styles
     assert "max-height: 500px" in styles
     assert "lbInRight" in styles and "lbInLeft" in styles
     assert "prefers-reduced-motion" in styles
