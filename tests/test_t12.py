@@ -460,3 +460,20 @@ def test_r14_uploads_composite_indexes_explain_and_migration(tmp_path: Path):
             " AND name='idx_uploads_event_ready'"
         ).fetchone()["n"]
         assert count == 1
+
+
+def test_r15_screen_message_polling_schedule_and_backoff():
+    root = Path(__file__).resolve().parent.parent
+    src = (root / "frontend" / "src" / "pages" / "ScreenPage.jsx").read_text(
+        encoding="utf-8"
+    )
+    assert "MESSAGE_POLL_MS = 3000" in src
+    assert "MESSAGE_RECONCILE_MS = 21000" in src
+    assert "MESSAGE_BACKOFF_MAX_MS = 30000" in src
+    assert "guestGetMessagesSince(eventId, since)" in src
+    assert "reconcileDue ? guestGetAllMessages(eventId) : Promise.resolve(null)" in src
+    assert "const reconcileDue = Date.now() - lastReconcile >= MESSAGE_RECONCILE_MS;" in src
+    assert "setTimeout(pollMessages" in src
+    assert "Math.min(MESSAGE_POLL_MS * 2 ** failures, MESSAGE_BACKOFF_MAX_MS)" in src
+    assert 'window.addEventListener("online", onOnline)' in src
+    assert "lastReconcile = Date.now()" in src

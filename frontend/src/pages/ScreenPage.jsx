@@ -35,6 +35,9 @@ import { applyTheme } from "../themes.js";
 
 const PHOTO_MS = 6000;
 const SWIPE_THRESHOLD = 48;
+const MESSAGE_POLL_MS = 3000;
+const MESSAGE_RECONCILE_MS = 21000;
+const MESSAGE_BACKOFF_MAX_MS = 30000;
 
 function sortUploads(rows) {
   return [...rows].sort(
@@ -432,22 +435,49 @@ export default function ScreenPage({ eventId }) {
     };
   }, [loadState, eventId, advance]);
 
-  // Poll guestbook messages: since cursor for new rows plus active-list
-  // reconciliation so host deletions leave the danmaku pool next cycle.
+  // Poll guestbook messages: incremental since cursor every 3s, full active
+  // list reconciliation every 21s (bounded deletion latency), self-scheduled
+  // with exponential backoff on failures (cap 30s; online resumes now).
   useEffect(() => {
     if (loadState !== "ready") return undefined;
+    let cancelled = false;
+    let timer = null;
+    let failures = 0;
+    let lastReconcile = Date.now();
+    let onlineKick = false;
+
+    function schedule(ms) {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(pollMessages, ms);
+    }
+
     async function pollMessages() {
+      timer = null;
+      if (cancelled) return;
       if (document.visibilityState !== "visible" || messagesPollingRef.current) {
+        if (!messagesPollingRef.current) schedule(MESSAGE_POLL_MS);
         return;
       }
       messagesPollingRef.current = true;
+      let failed = false;
       try {
         const since = maxMessageIdRef.current;
-        const [freshRows, activeRows] = await Promise.all([
+        const reconcileDue = Date.now() - lastReconcile >= MESSAGE_RECONCILE_MS;
+        const [freshResult, activeResult] = await Promise.allSettled([
           guestGetMessagesSince(eventId, since),
-          guestGetAllMessages(eventId).catch(() => null),
+          reconcileDue ? guestGetAllMessages(eventId) : Promise.resolve(null),
         ]);
         if (!mountedRef.current) return;
+        const freshRows =
+          freshResult.status === "fulfilled" ? freshResult.value : null;
+        const activeRows =
+          activeResult.status === "fulfilled" ? activeResult.value : null;
+        if (freshResult.status === "rejected") failed = true;
+        if (reconcileDue) {
+          if (activeResult.status === "fulfilled") lastReconcile = Date.now();
+          else failed = true;
+        }
         if (Array.isArray(activeRows)) {
           const merged = new Map();
           for (const row of activeRows) merged.set(row.id, row);
@@ -460,19 +490,64 @@ export default function ScreenPage({ eventId }) {
             ...sorted.map((row) => row.id)
           );
           setMessages(sorted);
+        } else if (Array.isArray(freshRows) && freshRows.length) {
+          setMessages((previous) => {
+            const merged = new Map(previous.map((row) => [row.id, row]));
+            for (const row of freshRows) {
+              if (row && row.id != null) merged.set(row.id, row);
+            }
+            return [...merged.values()].sort((a, b) => b.id - a.id);
+          });
+          maxMessageIdRef.current = Math.max(
+            maxMessageIdRef.current,
+            ...freshRows
+              .map((row) => row.id)
+              .filter((id) => typeof id === "number")
+          );
         }
-        setOffline(false);
+        setOffline(failed);
       } catch {
+        failed = true;
         if (mountedRef.current) setOffline(true);
       } finally {
         messagesPollingRef.current = false;
+        if (!cancelled && mountedRef.current) {
+          if (onlineKick) {
+            onlineKick = false;
+            failures = 0;
+            schedule(0);
+          } else if (failed) {
+            failures += 1;
+            schedule(
+              Math.min(MESSAGE_POLL_MS * 2 ** failures, MESSAGE_BACKOFF_MAX_MS)
+            );
+          } else {
+            failures = 0;
+            schedule(MESSAGE_POLL_MS);
+          }
+        }
       }
     }
-    const timer = setInterval(pollMessages, 3000);
-    window.addEventListener("online", pollMessages);
+
+    function onOnline() {
+      failures = 0;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (messagesPollingRef.current) {
+        onlineKick = true;
+        return;
+      }
+      schedule(0);
+    }
+
+    schedule(MESSAGE_POLL_MS);
+    window.addEventListener("online", onOnline);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener("online", pollMessages);
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      window.removeEventListener("online", onOnline);
     };
   }, [loadState, eventId]);
 
