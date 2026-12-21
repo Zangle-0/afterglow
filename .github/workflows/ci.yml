@@ -46,6 +46,17 @@ jobs:
           ffmpeg -hide_banner -encoders | grep libx264
       - name: Install dependencies
         run: pip install -e ".[test]"
+      - name: Ensure Chrome/Chromium is available (T11 render guards)
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+          if [ -z "$CHROME_BIN" ]; then
+            sudo apt-get update
+            sudo apt-get install -y chromium || sudo apt-get install -y chromium-browser
+            CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+          fi
+          test -n "$CHROME_BIN"
+          echo "T11_CHROME=$CHROME_BIN" >> "$GITHUB_ENV"
+          echo "Using browser: $CHROME_BIN"
       - name: Run tests
         run: pytest -q
       - name: Repeat H5 concurrent-complete race tests (3x)
