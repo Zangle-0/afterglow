@@ -244,19 +244,6 @@ def test_f1_legacy_layout_auto_migration_logs_and_conflict_refuses(
     (upload / "events" / "ev1" / "uploads" / "Alex").mkdir(parents=True)
     original = upload / "events" / "ev1" / "uploads" / "Alex" / "a.jpg"
     original.write_bytes(b"original")
-    # Explicitly close SQLite handles on Windows before moving the DB file.
-    original_connect = Database._connect
-
-    @contextmanager
-    def closing_connect(self):
-        conn = original_connect(self)
-        try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
-
-    monkeypatch.setattr(Database, "_connect", closing_connect)
     # Create a real legacy DB with a WAL sidecar present.
     db = Database(upload / "afterglow.db")
     event = db.create_event("ev1", "Legacy", None)

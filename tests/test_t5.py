@@ -166,23 +166,6 @@ def test_backup_script_online_backup_and_restore_roundtrip(tmp_path, monkeypatch
     monkeypatch.setenv("MAX_UPLOAD_MB", "25")
     monkeypatch.setenv("MAX_VIDEO_MB", "500")
 
-    # Database methods use `with self._connect() as conn:`. SQLite's own
-    # context manager commits/rolls back but does not close, which on Windows
-    # keeps afterglow.db locked until GC. Close each connection explicitly in
-    # the creating thread so the restore rehearsal can replace the data dir.
-    original_connect = Database._connect
-
-    @contextmanager
-    def closing_connect(self):
-        conn = original_connect(self)
-        try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
-
-    monkeypatch.setattr(Database, "_connect", closing_connect)
-
     settings = Settings()
     config_dir = tmp_path / "config"
     data_dir = tmp_path / "data"

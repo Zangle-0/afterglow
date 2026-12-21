@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """SQLite storage: events, upload records and published variants.
 
-The database lives under DATA_DIR together with the uploaded files, so
-backing up the data directory backs up everything.
+The database lives under CONFIG_DIR and uploaded/published files live under
+UPLOAD_DIR (legacy DATA_DIR-only deployments place both under the same root),
+so backups must include both directories.
 
 Schema history:
 - T1: events + uploads.
@@ -33,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -257,17 +259,23 @@ class Database:
         self.upload_dir = upload_dir or db_path.parent
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
             self._migrate(conn)
             self._backfill(conn, self.upload_dir)
             self._reset_running_tasks(conn)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
         conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA busy_timeout = 5000")
-        return conn
+        conn.execute("PRAGMA busy_timeout = 30000")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     # -- migration ---------------------------------------------------
 
