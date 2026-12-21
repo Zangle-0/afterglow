@@ -73,7 +73,7 @@ function xhrError(xhr) {
 
 /**
  * D-2 chunk PUT via XMLHttpRequest: reports upload progress and aborts a
- * stalled chunk after 20 seconds without a progress event. 4xx business
+ * stalled chunk after STALL_TIMEOUT_MS without a progress event. 4xx business
  * errors are rejected immediately and are not retried by the caller.
  */
 export function putChunkXhr(

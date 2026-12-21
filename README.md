@@ -54,8 +54,6 @@ Captured from a local instance with synthetic demo data.
 ![Big screen — 大屏轮播](assets/screenshots/big-screen.png)
 *Big-screen slideshow with danmaku guestbook, QR corner, like counts and controls.*
 
-<!-- T7 同步时替换为 OpenCode 新截的弹幕大屏图与英文宾客页图，文件名以 T7 提交为准 -->
-
 ![Host admin — 主持人后台](assets/screenshots/host-admin.png)
 *Host admin: invite QR code, theme & music settings, moderation and ZIP export.*
 
