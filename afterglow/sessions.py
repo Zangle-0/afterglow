@@ -250,8 +250,20 @@ def sweep_expired_sessions(
         if not partial_root.is_dir():
             continue
         for session_dir in list(partial_root.iterdir()):
-            if session_dir.is_dir() and session_dir.name not in active_ids:
-                shutil.rmtree(session_dir, ignore_errors=True)
+            if not session_dir.is_dir():
+                continue
+            if session_dir.name in active_ids:
+                continue
+            # Re-check the session before deleting: a concurrent upload_init
+            # may have created this session after the snapshot above but
+            # before its first chunk directory appeared during this scan.
+            current = db.get_upload_session(event_row["id"], session_dir.name)
+            if current is not None and current["state"] in (
+                SESSION_OPEN,
+                SESSION_COMPLETING,
+            ):
+                continue
+            shutil.rmtree(session_dir, ignore_errors=True)
         try:
             if not any(partial_root.iterdir()):
                 partial_root.rmdir()

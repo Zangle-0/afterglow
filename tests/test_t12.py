@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from afterglow import api as api_module
+from afterglow import sessions
 from afterglow import storage as storage_module
 from afterglow.api import RateLimiter
 from afterglow.config import Settings
@@ -477,3 +478,30 @@ def test_r15_screen_message_polling_schedule_and_backoff():
     assert "Math.min(MESSAGE_POLL_MS * 2 ** failures, MESSAGE_BACKOFF_MAX_MS)" in src
     assert 'window.addEventListener("online", onOnline)' in src
     assert "lastReconcile = Date.now()" in src
+
+
+def test_t12_partial_sweep_rechecks_new_sessions(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    db = Database(tmp_path / "config" / "afterglow.db", data_dir)
+    event = db.create_event("ev-sweep", "Sweep", None)
+    session_id = sessions.new_session_id()
+    db.create_upload_session(
+        session_id=session_id,
+        event_id=event["id"],
+        guest_name="Guest",
+        filename="race.jpg",
+        total_size=10,
+        chunk_size=sessions.CHUNK_SIZE,
+        expires_at=sessions.new_expiry(),
+    )
+    sessions.write_chunk(
+        data_dir, event["id"], session_id, 0, b"0123456789", db=db
+    )
+    partial = sessions.partial_dir(data_dir, event["id"], session_id, db=db)
+    assert (partial / "0.part").is_file()
+    # Simulate the stale active_ids snapshot: the session was created after
+    # sweep listed active sessions but before its chunk directory was scanned.
+    monkeypatch.setattr(db, "list_sessions", lambda *args, **kwargs: [])
+    result = sessions.sweep_expired_sessions(db, data_dir)
+    assert result["expired"] == 0
+    assert (partial / "0.part").is_file()

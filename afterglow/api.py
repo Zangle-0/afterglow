@@ -1691,12 +1691,18 @@ def register_api_routes(
                 payload,
                 db=db,
             )
-            db.update_session_received(
-                session_id,
-                sessions.received_bytes(
-                    settings.upload_dir, event_id, session_id, db=db
-                ),
+            directory = sessions.partial_dir(
+                settings.upload_dir, event_id, session_id, db=db
             )
+            received_total = 0
+            for chunk_index in received:
+                try:
+                    received_total += (
+                        directory / f"{chunk_index}.part"
+                    ).stat().st_size
+                except OSError:
+                    pass
+            db.update_session_received(session_id, received_total)
         except OSError:
             return api_error(
                 503, "storage_unavailable", "Storage is temporarily unavailable."
