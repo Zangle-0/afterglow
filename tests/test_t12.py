@@ -10,11 +10,15 @@ import threading
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from afterglow import api as api_module
+from afterglow import storage as storage_module
+from afterglow.api import RateLimiter
 from afterglow.config import Settings
 from afterglow.db import Database
 from afterglow.main import create_app
@@ -287,6 +291,82 @@ def test_r12_zip_export_is_stored_and_byte_identical(monkeypatch, tmp_path: Path
         mp4_name = next(name for name in by_name if name.endswith("_clip.mp4"))
         assert archive.read(jpg_name) == jpeg
         assert archive.read(mp4_name) == mp4
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def test_r13_rate_limiter_evicts_expired_keys():
+    limiter = RateLimiter(window_s=60.0)
+    assert limiter.allow("old", 1, now=100.0)
+    assert limiter.allow("keep", 1, now=155.0)
+    assert "old" in limiter._hits
+    assert limiter.allow("probe", 1, now=211.0)
+    assert "old" not in limiter._hits
+    assert "keep" in limiter._hits
+    assert "probe" in limiter._hits
+    # Window behaviour is unchanged.
+    assert limiter.allow("limit", 1, now=300.0)
+    assert not limiter.allow("limit", 1, now=320.0)
+    assert limiter.allow("limit", 1, now=361.0)
+
+
+def test_r13_storage_cache_lock_computes_once_for_stale_cache(monkeypatch, tmp_path: Path):
+    settings = _make_settings(monkeypatch, tmp_path)
+    app = create_app(settings)
+    client = TestClient(app)
+    try:
+        api_login(client)
+        admin_cookie = client.cookies.get("pa_admin")
+        assert admin_cookie
+        clock = [1000.0]
+        monkeypatch.setattr(
+            api_module,
+            "time",
+            SimpleNamespace(monotonic=lambda: clock[0]),
+        )
+        first = client.get("/api/v1/admin/storage")
+        assert first.status_code == 200, first.text
+
+        calls: list[int] = []
+        calls_lock = threading.Lock()
+        real_time_sleep = time.sleep
+
+        def slow_compute(db, settings_arg):
+            with calls_lock:
+                calls.append(1)
+            real_time_sleep(0.12)
+            return {"calls": len(calls), "generated_at": "stale-refresh"}
+
+        monkeypatch.setattr(storage_module, "compute_storage", slow_compute)
+        clock[0] += 61.0  # cache entry is now stale
+        worker_count = 8
+        barrier = threading.Barrier(worker_count)
+        statuses: list[int] = []
+        payloads: list[dict] = []
+        errors: list[Exception] = []
+
+        def worker() -> None:
+            try:
+                thread_client = TestClient(app)
+                thread_client.cookies.set("pa_admin", admin_cookie)
+                barrier.wait(timeout=10)
+                resp = thread_client.get("/api/v1/admin/storage")
+                statuses.append(resp.status_code)
+                payloads.append(resp.json())
+            except Exception as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(worker_count)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        assert not errors, errors
+        assert statuses == [200] * worker_count
+        assert len(calls) == 1, f"compute_storage ran {len(calls)} times"
+        assert all(payload == payloads[0] for payload in payloads)
     finally:
         app.state.worker.stop()
         if getattr(app.state.worker, "_thread", None):

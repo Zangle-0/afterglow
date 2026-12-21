@@ -348,11 +348,28 @@ class RateLimiter:
         self.window_s = window_s
         self._hits: dict[str, list[float]] = {}
         self._lock = threading.Lock()
+        self._last_sweep: float | None = None
+
+    def _sweep_expired(self, cutoff: float) -> None:
+        for key in list(self._hits):
+            alive = [stamp for stamp in self._hits[key] if stamp > cutoff]
+            if alive:
+                self._hits[key] = alive
+            else:
+                del self._hits[key]
 
     def allow(self, key: str, limit: int, now: float | None = None) -> bool:
         current = time.monotonic() if now is None else now
         cutoff = current - self.window_s
         with self._lock:
+            if (
+                self._last_sweep is None
+                or current < self._last_sweep
+                or current - self._last_sweep >= self.window_s
+                or len(self._hits) > 1024
+            ):
+                self._sweep_expired(cutoff)
+                self._last_sweep = current
             hits = [
                 stamp
                 for stamp in self._hits.get(key, [])
@@ -379,6 +396,7 @@ def register_api_routes(
     guest_secret = security.load_or_create_guest_secret(settings.config_dir)
     app.state.guest_secret = guest_secret
     storage_cache: dict = {"at": 0.0, "payload": None}
+    storage_lock = threading.Lock()
     init_ip_lock = threading.Lock()
     init_sessions_by_ip: dict[tuple[str, str], set[str]] = {}
 
@@ -778,9 +796,13 @@ def register_api_routes(
         now = time.monotonic()
         cached = storage_cache.get("payload")
         if cached is None or now - float(storage_cache.get("at", 0.0)) >= 60.0:
-            cached = storage.compute_storage(db, settings)
-            storage_cache["payload"] = cached
-            storage_cache["at"] = now
+            with storage_lock:
+                now = time.monotonic()
+                cached = storage_cache.get("payload")
+                if cached is None or now - float(storage_cache.get("at", 0.0)) >= 60.0:
+                    cached = storage.compute_storage(db, settings)
+                    storage_cache["payload"] = cached
+                    storage_cache["at"] = now
         return cached
 
     @app.get("/api/v1/admin/theme-music")
