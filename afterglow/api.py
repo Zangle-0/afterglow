@@ -209,7 +209,7 @@ def stream_zip_export(uploads: list[dict], upload_dir: Path):
             with zipfile.ZipFile(
                 writer,
                 "w",
-                compression=zipfile.ZIP_DEFLATED,
+                compression=zipfile.ZIP_STORED,
                 allowZip64=True,
             ) as archive:
                 for upload in uploads:

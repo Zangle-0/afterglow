@@ -7,6 +7,8 @@ from __future__ import annotations
 import io
 import sqlite3
 import threading
+import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -225,6 +227,66 @@ def test_r11_upload_init_rate_limit(monkeypatch, tmp_path: Path):
         resp = init_upload(c, event_id, "rl.jpg", 10, "Guest")
         assert resp.status_code == 429, resp.text
         assert resp.json()["error"]["code"] == "rate_limited"
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def _make_small_mp4(path: Path) -> bytes:
+    import subprocess
+
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x120:rate=10:duration=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    return path.read_bytes()
+
+
+def test_r12_zip_export_is_stored_and_byte_identical(monkeypatch, tmp_path: Path):
+    settings = _make_settings(monkeypatch, tmp_path)
+    app = create_app(settings)
+    client = TestClient(app)
+    try:
+        api_login(client)
+        created = client.post("/api/v1/admin/events", json={"name": "Zip Stored"})
+        assert created.status_code == 201, created.text
+        event_id = created.json()["id"]
+        jpeg = _jpeg_bytes()
+        mp4 = _make_small_mp4(tmp_path / "clip.mp4")
+        j = upload_bytes(client, event_id, jpeg, filename="photo.jpg", nickname="Alex")
+        assert j.status_code == 200, j.text
+        v = upload_bytes(client, event_id, mp4, filename="clip.mp4", nickname="Alex")
+        assert v.status_code == 200, v.text
+
+        resp = client.get(f"/api/v1/admin/events/{event_id}/export.zip")
+        assert resp.status_code == 200, resp.text[:300]
+        archive = zipfile.ZipFile(io.BytesIO(resp.content))
+        infos = archive.infolist()
+        assert len(infos) == 2
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in infos)
+        assert archive.testzip() is None
+        by_name = {info.filename: info for info in infos}
+        jpg_name = next(name for name in by_name if name.endswith("_photo.jpg"))
+        mp4_name = next(name for name in by_name if name.endswith("_clip.mp4"))
+        assert archive.read(jpg_name) == jpeg
+        assert archive.read(mp4_name) == mp4
     finally:
         app.state.worker.stop()
         if getattr(app.state.worker, "_thread", None):
