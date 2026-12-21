@@ -3,7 +3,7 @@ services:
     build:
       context: .
       args:
-        VERSION: "${AFTERGLOW_VERSION:-0.13.2}"
+        VERSION: "${AFTERGLOW_VERSION:-0.13.3}"
         SOURCE_URL: "${AFTERGLOW_SOURCE_URL:-}"
     image: afterglow:local
     user: "${AFTERGLOW_UID:-10001}:${AFTERGLOW_GID:-10001}"

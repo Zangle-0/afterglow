@@ -28,7 +28,7 @@ on the gallery and big screen after metadata-safe processing.
 > backup. Keep your own copies; a backup script and restore steps are
 > in [DEPLOYMENT.md](DEPLOYMENT.md#backup-and-restore).
 
-## Status: v0.13.2 — live-event fixes: HDR video processing, weak-signal uploads, themed-screen QR code, danmaku lanes (on v0.13.1: wedding theme contrast fix; v0.13.0: likes, five themes with theme music, storage dashboard, redesigned create panel)
+## Status: v0.13.3 — portrait photos, videos and live photos now fit the lightbox on every screen (on v0.13.2: live-event fixes for HDR video, weak-signal uploads, themed-screen QR code, danmaku lanes; v0.13.1: wedding theme contrast fix; v0.13.0: likes, five themes with theme music, storage dashboard, redesigned create panel)
 
 The full chain works end to end: create event → QR upload → resumable
 chunked upload → background processing → gallery, big-screen slideshow
