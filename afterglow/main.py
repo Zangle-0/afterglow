@@ -128,6 +128,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.db = db
     worker = TaskWorker(db, settings.upload_dir)
 
+    csp_policy = (
+        "default-src 'self'; "
+        "base-uri 'self'; "
+        "frame-ancestors 'none'; "
+        "object-src 'none'; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "media-src 'self' blob:; "
+        "font-src 'self' data:; "
+        "connect-src 'self'"
+    )
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Content-Security-Policy", csp_policy)
+        return response
+
     # Reconcile published files with the database on startup:
     # orphans out, missing photo variants regenerated, legacy T1 uploads
     # published (or marked publish_failed) for the first time. Missing
