@@ -3,42 +3,71 @@ import QRCode from "qrcode";
 
 import { useI18n } from "../i18n/index.jsx";
 
+const THEME_FALLBACK_NOTE = "主题色异常，已使用默认码";
+
 export default function QrCode({ value, size = 220, label, className = "" }) {
   const { t } = useI18n();
   const ariaLabel = label || t("qr.defaultLabel");
   const [src, setSrc] = useState("");
+  const [themeFallback, setThemeFallback] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     if (!value) {
       setSrc("");
+      setThemeFallback(false);
       return undefined;
     }
     const rootStyle = getComputedStyle(document.documentElement);
     const dark = rootStyle.getPropertyValue("--qr-dark").trim();
     const light = rootStyle.getPropertyValue("--qr-light").trim();
-    const options = {
+    const baseOptions = {
       width: size,
       margin: 1,
       errorCorrectionLevel: "M",
     };
-    if (dark && light) options.color = { dark, light };
-    QRCode.toDataURL(value, options)
-      .catch(() =>
+    const options =
+      dark && light
+        ? { ...baseOptions, color: { dark, light } }
+        : baseOptions;
+
+    async function generate() {
+      try {
+        const dataUrl = await QRCode.toDataURL(value, options);
+        if (!cancelled) {
+          setSrc(dataUrl);
+          setThemeFallback(false);
+        }
+      } catch (error) {
+        if (!options.color) {
+          console.warn("[QrCode] failed to generate QR code:", error);
+          if (!cancelled) setSrc("");
+          return;
+        }
         // Theme colors the qrcode lib rejects (e.g. rgb() syntax) must
-        // never blank the QR: fall back to default black on white.
-        QRCode.toDataURL(value, {
-          width: size,
-          margin: 1,
-          errorCorrectionLevel: "M",
-        })
-      )
-      .then((dataUrl) => {
-        if (!cancelled) setSrc(dataUrl);
-      })
-      .catch(() => {
-        if (!cancelled) setSrc("");
-      });
+        // never blank the QR: warn with the reason, fall back to default
+        // black on white and tell the user via a small note.
+        console.warn(
+          `[QrCode] invalid theme QR colors (dark=${dark}, light=${light}); using default colors:`,
+          error
+        );
+        try {
+          const dataUrl = await QRCode.toDataURL(value, baseOptions);
+          if (!cancelled) {
+            setSrc(dataUrl);
+            setThemeFallback(true);
+          }
+        } catch (fallbackError) {
+          console.warn("[QrCode] fallback QR generation failed:", fallbackError);
+          if (!cancelled) {
+            setSrc("");
+            setThemeFallback(false);
+          }
+        }
+      }
+    }
+
+    generate();
     return () => {
       cancelled = true;
     };
@@ -47,5 +76,26 @@ export default function QrCode({ value, size = 220, label, className = "" }) {
   if (!src) {
     return <div className={`qr-placeholder ${className}`} aria-label={ariaLabel} />;
   }
-  return <img className={className} src={src} alt={ariaLabel} width={size} height={size} />;
+  const image = (
+    <img className={className} src={src} alt={ariaLabel} width={size} height={size} />
+  );
+  if (!themeFallback) return image;
+  return (
+    <>
+      {image}
+      <small
+        className="qr-theme-warning"
+        role="status"
+        style={{
+          display: "block",
+          marginTop: "4px",
+          fontSize: "11px",
+          lineHeight: 1.35,
+          color: "var(--bad)",
+        }}
+      >
+        {THEME_FALLBACK_NOTE}
+      </small>
+    </>
+  );
 }
