@@ -48,3 +48,10 @@ jobs:
         run: pip install -e ".[test]"
       - name: Run tests
         run: pytest -q
+      - name: Repeat H5 concurrent-complete race tests (3x)
+        run: |
+          for run in 1 2 3; do
+            echo "::group::H5 race repeat ${run}/3"
+            pytest tests/test_t11_race.py -q
+            echo "::endgroup::"
+          done
