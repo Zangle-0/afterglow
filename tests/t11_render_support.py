@@ -428,12 +428,19 @@ def _insert_jpeg_segment(data: bytes, marker: int, body: bytes) -> bytes:
     )
 
 
-def make_live_photo(path: Path, tmp: Path, *, size=(720, 1280), video_size=(720, 1280)) -> bytes:
+def make_live_photo(
+    path: Path,
+    tmp: Path,
+    *,
+    size=(720, 1280),
+    video_size=(720, 1280),
+    seconds: float = 6.0,
+) -> bytes:
     """Android-style motion photo JPEG (still + embedded MP4) in portrait."""
     still_path = tmp / "live-still.jpg"
     still = make_photo(still_path, size, color=(70, 110, 180))
     video_path = tmp / "live-motion.mp4"
-    video = make_video(video_path, video_size, seconds=1.0)
+    video = make_video(video_path, video_size, seconds=seconds)
     xmp = (
         '<x:xmpmeta xmlns:GCamera="http://ns.google.com/photos/1.0/camera/">'
         '<rdf:Description GCamera:MotionPhoto="1" '
