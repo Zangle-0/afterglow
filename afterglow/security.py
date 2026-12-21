@@ -16,8 +16,10 @@ import hmac
 import os
 import secrets
 import time
+from pathlib import Path
 
 ADMIN_COOKIE = "pa_admin"
+GUEST_SECRET_FILENAME = ".guest_cookie_secret"
 
 # ~128 bits of entropy: event ids must not be enumerable.
 EVENT_ID_BYTES = 16
@@ -180,6 +182,48 @@ def is_event_cookie(
 
 def guest_cookie_name(event_id: str) -> str:
     return f"pa_guest_{event_id}"
+
+
+def load_or_create_guest_secret(config_dir: Path) -> str:
+    """Return a persistent random secret for guest identity cookies.
+
+    Stored under CONFIG_DIR/.guest_cookie_secret so guest likes stay
+    consistent when ADMIN_PASSWORD is unset or rotated.
+    """
+    config_dir.mkdir(parents=True, exist_ok=True)
+    secret_path = config_dir / GUEST_SECRET_FILENAME
+    try:
+        existing = secret_path.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+    except FileNotFoundError:
+        pass
+    candidate = secrets.token_urlsafe(32)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(str(secret_path), flags, 0o600)
+        try:
+            os.write(fd, candidate.encode("ascii"))
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(secret_path, 0o600)
+        except OSError:
+            pass
+        return candidate
+    except FileExistsError:
+        existing = secret_path.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+        # Empty existing file: replace atomically.
+        tmp = config_dir / f".guest_cookie_secret.{secrets.token_hex(6)}.tmp"
+        fd = os.open(str(tmp), flags, 0o600)
+        try:
+            os.write(fd, candidate.encode("ascii"))
+        finally:
+            os.close(fd)
+        os.replace(tmp, secret_path)
+        return candidate
 
 
 def new_guest_key() -> str:

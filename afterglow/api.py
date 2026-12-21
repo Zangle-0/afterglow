@@ -374,6 +374,8 @@ def register_api_routes(
 ) -> None:
     limiter = RateLimiter()
     app.state.rate_limiter = limiter
+    guest_secret = security.load_or_create_guest_secret(settings.config_dir)
+    app.state.guest_secret = guest_secret
     storage_cache: dict = {"at": 0.0, "payload": None}
 
     def client_ip(request: Request) -> str:
@@ -530,7 +532,7 @@ def register_api_routes(
 
     def guest_key_for(request: Request, event_id: str) -> str | None:
         return security.guest_key_from_cookie(
-            settings.admin_password,
+            guest_secret,
             event_id,
             request.cookies.get(security.guest_cookie_name(event_id)),
         )
@@ -549,7 +551,7 @@ def register_api_routes(
         response.set_cookie(
             security.guest_cookie_name(event_id),
             security.guest_cookie_value(
-                settings.admin_password,
+                guest_secret,
                 event_id,
                 guest_key,
                 days=settings.admin_session_days,

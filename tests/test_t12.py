@@ -108,3 +108,66 @@ def test_r8_security_headers_on_spa_api_and_media(monkeypatch, tmp_path: Path):
         app.state.worker.stop()
         if getattr(app.state.worker, "_thread", None):
             app.state.worker._thread.join(timeout=5)
+
+
+def test_r9_guest_like_toggle_works_without_admin_password(monkeypatch, tmp_path: Path):
+    # Create an event using a DB directly (admin routes return 503 without password).
+    settings = _make_settings(monkeypatch, tmp_path, admin_password="")
+    app = create_app(settings)
+    client = TestClient(app)
+    try:
+        ev = app.state.db.create_event("ev-no-admin", "No Admin", None)
+        uploaded = upload_bytes(
+            client, ev["id"], _jpeg_bytes(), filename="like.jpg", nickname="Guest"
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        upload_id = uploaded.json()["id"]
+
+        first = client.post(f"/api/v1/events/{ev['id']}/uploads/{upload_id}/like")
+        assert first.status_code == 200, first.text
+        assert first.json() == {"liked": True, "like_count": 1}
+
+        second = client.post(f"/api/v1/events/{ev['id']}/uploads/{upload_id}/like")
+        assert second.status_code == 200, second.text
+        assert second.json() == {"liked": False, "like_count": 0}
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def test_r9_guest_secret_persists_across_admin_password_change(monkeypatch, tmp_path: Path):
+    settings1 = _make_settings(monkeypatch, tmp_path, admin_password="first-password")
+    app1 = create_app(settings1)
+    client1 = TestClient(app1)
+    try:
+        api_login(client1, "first-password")
+        event_id = client1.post("/api/v1/admin/events", json={"name": "Persist"}).json()["id"]
+        uploaded = upload_bytes(
+            client1, event_id, _jpeg_bytes(), filename="p.jpg", nickname="Guest"
+        )
+        upload_id = uploaded.json()["id"]
+        guest_resp = client1.post(f"/api/v1/events/{event_id}/uploads/{upload_id}/like")
+        assert guest_resp.json() == {"liked": True, "like_count": 1}
+        guest_cookie_name = f"pa_guest_{event_id}"
+        guest_cookie_val = client1.cookies.get(guest_cookie_name)
+        assert guest_cookie_val
+        secret_file = tmp_path / "config" / ".guest_cookie_secret"
+        assert secret_file.is_file()
+    finally:
+        app1.state.worker.stop()
+        if getattr(app1.state.worker, "_thread", None):
+            app1.state.worker._thread.join(timeout=5)
+
+    settings2 = _make_settings(monkeypatch, tmp_path, admin_password="second-password")
+    app2 = create_app(settings2)
+    client2 = TestClient(app2)
+    client2.cookies.set(guest_cookie_name, guest_cookie_val)
+    try:
+        unlike = client2.post(f"/api/v1/events/{event_id}/uploads/{upload_id}/like")
+        assert unlike.status_code == 200, unlike.text
+        assert unlike.json() == {"liked": False, "like_count": 0}
+    finally:
+        app2.state.worker.stop()
+        if getattr(app2.state.worker, "_thread", None):
+            app2.state.worker._thread.join(timeout=5)
