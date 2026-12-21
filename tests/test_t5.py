@@ -33,6 +33,9 @@ def test_release_version_metadata_is_consistent():
     description = pyproject["project"]["description"]
     assert "working title" not in description.lower()
 
+    init_text = (ROOT / "afterglow" / "__init__.py").read_text(encoding="utf-8")
+    assert f'__version__ = "{version}"' in init_text
+
     package = json.loads(
         (ROOT / "frontend" / "package.json").read_text(encoding="utf-8")
     )
