@@ -371,3 +371,92 @@ def test_r13_storage_cache_lock_computes_once_for_stale_cache(monkeypatch, tmp_p
         app.state.worker.stop()
         if getattr(app.state.worker, "_thread", None):
             app.state.worker._thread.join(timeout=5)
+
+
+def test_r14_uploads_composite_indexes_explain_and_migration(tmp_path: Path):
+    db_path = tmp_path / "config" / "afterglow.db"
+    data_dir = tmp_path / "data"
+    db = Database(db_path, data_dir)
+    expected = {
+        "idx_uploads_event_ready",
+        "idx_uploads_event_likes",
+        "idx_uploads_event_featured",
+    }
+    with db._connect() as conn:
+        names = {
+            row["name"]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='uploads'"
+            ).fetchall()
+        }
+        assert expected <= names
+        # Column order and DESC flags match the actual sort clauses.
+        xinfo = lambda index: [
+            (row["name"], row["desc"])
+            for row in conn.execute(f"PRAGMA index_xinfo({index})").fetchall()
+            if row["cid"] >= 0
+        ]
+        assert xinfo("idx_uploads_event_ready") == [
+            ("event_id", 0), ("ready_at", 0), ("id", 0)
+        ]
+        assert xinfo("idx_uploads_event_likes") == [
+            ("event_id", 0), ("like_count", 1), ("id", 1)
+        ]
+        assert xinfo("idx_uploads_event_featured") == [
+            ("event_id", 0), ("featured", 1), ("id", 1)
+        ]
+
+        # One EXPLAIN shape per actual query order; none may need a temp B-tree.
+        shapes = [
+            (
+                "idx_uploads_event_ready",
+                "SELECT * FROM uploads WHERE event_id = ? AND status = ?"
+                " AND ready_at IS NOT NULL"
+                " AND (ready_at > ? OR (ready_at = ? AND id > ?))"
+                " ORDER BY ready_at ASC, id ASC LIMIT 101",
+                ("ev", "active", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", 0),
+            ),
+            (
+                "idx_uploads_event_ready",
+                "SELECT ready_at, id FROM uploads WHERE event_id = ? AND status = ?"
+                " AND ready_at IS NOT NULL ORDER BY ready_at DESC, id DESC LIMIT 1",
+                ("ev", "active"),
+            ),
+            (
+                "idx_uploads_event_likes",
+                "SELECT * FROM uploads WHERE event_id = ? AND status = ?"
+                " AND task_state = ? ORDER BY like_count DESC, id DESC LIMIT 101",
+                ("ev", "active", "done"),
+            ),
+            (
+                "idx_uploads_event_featured",
+                "SELECT * FROM uploads WHERE event_id = ? AND status = ?"
+                " AND task_state = ? ORDER BY featured DESC, id DESC LIMIT 101",
+                ("ev", "active", "done"),
+            ),
+        ]
+        for index_name, sql, params in shapes:
+            details = [
+                row["detail"]
+                for row in conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall()
+            ]
+            assert any(index_name in detail for detail in details), details
+            assert not any("TEMP B-TREE" in detail for detail in details), details
+
+        # Existing databases get the missing indexes on the next startup, idempotently.
+        conn.execute("DROP INDEX idx_uploads_event_ready")
+    Database(db_path, data_dir)
+    Database(db_path, data_dir)
+    with Database(db_path, data_dir)._connect() as conn:
+        recreated = {
+            row["name"]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='uploads'"
+            ).fetchall()
+        }
+        assert expected <= recreated
+        count = conn.execute(
+            "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='index'"
+            " AND name='idx_uploads_event_ready'"
+        ).fetchone()["n"]
+        assert count == 1

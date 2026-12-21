@@ -339,6 +339,18 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_uploads_token"
             " ON uploads(event_id, media_token)"
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_uploads_event_ready"
+            " ON uploads(event_id, ready_at, id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_uploads_event_likes"
+            " ON uploads(event_id, like_count DESC, id DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_uploads_event_featured"
+            " ON uploads(event_id, featured DESC, id DESC)"
+        )
 
     def _reset_running_tasks(self, conn: sqlite3.Connection) -> None:
         """Process restart recovery: running tasks go back to queued."""
