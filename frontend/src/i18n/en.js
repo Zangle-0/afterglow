@@ -53,6 +53,7 @@ export default {
   "health.reasonX264": "The server is missing the libx264 encoder",
   "health.suffix": "; photo upload and the gallery remain available.",
   "qr.defaultLabel": "QR code",
+  "qr.themeFallback": "Theme color invalid; using default QR code",
   "app.redirecting": "Opening the host dashboard…",
   "app.notFoundTitle": "Page not found",
   "app.notFoundBody": "Check the link, or return to the host dashboard.",

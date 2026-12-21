@@ -3,13 +3,26 @@ import QRCode from "qrcode";
 
 import { useI18n } from "../i18n/index.jsx";
 
-const THEME_FALLBACK_NOTE = "主题色异常，已使用默认码";
-
 export default function QrCode({ value, size = 220, label, className = "" }) {
   const { t } = useI18n();
   const ariaLabel = label || t("qr.defaultLabel");
   const [src, setSrc] = useState("");
   const [themeFallback, setThemeFallback] = useState(false);
+  const [themeKey, setThemeKey] = useState(
+    () => (typeof document !== "undefined" ? document.documentElement.dataset.theme || "" : "")
+  );
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
+      return undefined;
+    }
+    const root = document.documentElement;
+    const syncTheme = () => setThemeKey(root.dataset.theme || "");
+    syncTheme();
+    const observer = new MutationObserver(syncTheme);
+    observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,7 +84,7 @@ export default function QrCode({ value, size = 220, label, className = "" }) {
     return () => {
       cancelled = true;
     };
-  }, [value, size]);
+  }, [value, size, themeKey]);
 
   if (!src) {
     return <div className={`qr-placeholder ${className}`} aria-label={ariaLabel} />;
@@ -94,7 +107,7 @@ export default function QrCode({ value, size = 220, label, className = "" }) {
           color: "var(--bad)",
         }}
       >
-        {THEME_FALLBACK_NOTE}
+        {t("qr.themeFallback")}
       </small>
     </>
   );

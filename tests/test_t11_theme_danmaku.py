@@ -34,7 +34,9 @@ def test_t11_h2_qrcode_component_warns_and_shows_fallback_note():
         ROOT / "frontend" / "src" / "components" / "QrCode.jsx"
     ).read_text(encoding="utf-8")
     assert "console.warn" in src
-    assert "主题色异常，已使用默认码" in src
+    assert 't("qr.themeFallback")' in src
+    assert "THEME_FALLBACK_NOTE" not in src
+    assert "MutationObserver" in src
     assert "qr-theme-warning" in src
     assert "QRCode.toDataURL(value, baseOptions)" in src
 
@@ -149,6 +151,66 @@ def test_t11_h2_bad_theme_color_warns_and_shows_fallback_qr(server: T11Server):
             " return {left:r.left, top:r.top, right:r.right, bottom:r.bottom}; })()"
         )
         shot = page.screenshot(artifact_dir() / "h2-qr-fallback-1920x1080.png")
+        assert decode_qr_png(shot, qr_rect) == expected_url
+
+
+def test_t11_h2_bad_theme_color_fallback_note_is_localized_en(server: T11Server):
+    event = server.create_event("T11 QR Fallback EN", theme="party")
+    with ChromeCdp((1920, 1080)) as page:
+        page.send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {
+                "source": """
+                    try { window.localStorage.setItem('pa_locale', 'en'); } catch (e) {}
+                    const installBadColors = () => {
+                        if (!document.documentElement) return false;
+                        const style = document.createElement('style');
+                        style.textContent =
+                            ':root{--qr-dark:rgb(1 2 3)!important;' +
+                            '--qr-light:rgb(254 253 252)!important;}';
+                        document.documentElement.appendChild(style);
+                        return true;
+                    };
+                    if (!installBadColors()) {
+                        document.addEventListener('readystatechange', installBadColors);
+                    }
+                """
+            },
+        )
+        _open_screen(page, server, event["id"], "party", (1920, 1080))
+        page.wait_for(
+            "Boolean(document.querySelector('.qr-theme-warning'))",
+            label="EN QR theme fallback note",
+        )
+        note = page.eval("document.querySelector('.qr-theme-warning').textContent")
+        assert note == "Theme color invalid; using default QR code", note
+        page.screenshot(artifact_dir() / "h2-qr-fallback-en-1920x1080.png")
+
+
+def test_t11_h2_theme_switch_regenerates_qr_colors(server: T11Server):
+    event = server.create_event("T11 QR Switch", theme="afterglow")
+    expected_url = f"{server.base_url}/e/{event['id']}"
+    with ChromeCdp((1920, 1080)) as page:
+        _open_screen(page, server, event["id"], "afterglow", (1920, 1080))
+        page.wait_for(
+            "(() => { const img = document.querySelector('.qrcard img');"
+            " return img && img.complete && img.naturalWidth > 0; })()",
+            label="initial QR image",
+        )
+        before_src = page.eval("document.querySelector('.qrcard img').getAttribute('src')")
+        page.eval("document.documentElement.dataset.theme = 'party';")
+        page.wait_for(
+            f"(() => {{ const img = document.querySelector('.qrcard img');"
+            f" return img && img.complete && img.naturalWidth > 0 && img.getAttribute('src') !== {before_src!r}; }})()",
+            label="QR regenerated after theme switch",
+        )
+        after_src = page.eval("document.querySelector('.qrcard img').getAttribute('src')")
+        assert after_src != before_src
+        qr_rect = page.eval(
+            "(() => { const r = document.querySelector('.qrcard img').getBoundingClientRect();"
+            " return {left:r.left, top:r.top, right:r.right, bottom:r.bottom}; })()"
+        )
+        shot = page.screenshot(artifact_dir() / "h2-qr-switch-party-1920x1080.png")
         assert decode_qr_png(shot, qr_rect) == expected_url
 
 

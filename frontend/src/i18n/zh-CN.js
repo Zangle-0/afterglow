@@ -53,6 +53,7 @@ export default {
   "health.reasonX264": "服务器缺少 libx264 编码器",
   "health.suffix": "；照片上传与画廊正常。",
   "qr.defaultLabel": "二维码",
+  "qr.themeFallback": "主题色异常，已使用默认码",
   "app.redirecting": "正在前往主持人后台…",
   "app.notFoundTitle": "页面不存在",
   "app.notFoundBody": "请检查链接是否正确，或返回主持人后台。",
