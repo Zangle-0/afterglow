@@ -16,7 +16,7 @@ from PIL import Image
 from afterglow.config import Settings
 from afterglow.db import Database
 from afterglow.main import create_app
-from support import api_login, upload_bytes
+from support import api_login, complete_upload, init_upload, put_chunk, upload_bytes
 
 
 def test_r7_sqlite_wal_and_busy_timeout(tmp_path: Path):
@@ -171,3 +171,61 @@ def test_r9_guest_secret_persists_across_admin_password_change(monkeypatch, tmp_
         app2.state.worker.stop()
         if getattr(app2.state.worker, "_thread", None):
             app2.state.worker._thread.join(timeout=5)
+
+
+def test_r11_upload_init_per_ip_limit_isolation_and_release(monkeypatch, tmp_path: Path):
+    settings = _make_settings(monkeypatch, tmp_path)
+    app = create_app(settings)
+    client = TestClient(app)
+    try:
+        api_login(client)
+        event_id = client.post("/api/v1/admin/events", json={"name": "IP Cap"}).json()["id"]
+        payload = _jpeg_bytes()
+
+        ip_a = TestClient(app, client=("198.51.100.10", 50000))
+        ip_b = TestClient(app, client=("198.51.100.20", 50000))
+        session_ids = []
+        for idx in range(8):
+            r = init_upload(ip_a, event_id, f"a{idx}.jpg", len(payload), "A")
+            assert r.status_code == 201, (idx, r.text)
+            session_ids.append(r.json()["session_id"])
+
+        blocked = init_upload(ip_a, event_id, "a8.jpg", len(payload), "A")
+        assert blocked.status_code == 429, blocked.text
+        assert blocked.json()["error"]["code"] == "too_many_uploads"
+
+        # A different IP is unaffected.
+        other = init_upload(ip_b, event_id, "b0.jpg", len(payload), "B")
+        assert other.status_code == 201, other.text
+
+        # Completing one session frees a slot for ip_a.
+        sid = session_ids[0]
+        assert put_chunk(ip_a, event_id, sid, 0, payload).status_code == 200
+        comp = complete_upload(ip_a, event_id, sid)
+        assert comp.status_code == 201, comp.text
+
+        reopened = init_upload(ip_a, event_id, "a9.jpg", len(payload), "A")
+        assert reopened.status_code == 201, reopened.text
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)
+
+
+def test_r11_upload_init_rate_limit(monkeypatch, tmp_path: Path):
+    settings = _make_settings(monkeypatch, tmp_path)
+    app = create_app(settings)
+    client = TestClient(app)
+    try:
+        api_login(client)
+        event_id = client.post("/api/v1/admin/events", json={"name": "Init RL"}).json()["id"]
+        c = TestClient(app, client=("198.51.100.30", 50000))
+        for _ in range(60):
+            assert app.state.rate_limiter.allow("upload_init:198.51.100.30", 60)
+        resp = init_upload(c, event_id, "rl.jpg", 10, "Guest")
+        assert resp.status_code == 429, resp.text
+        assert resp.json()["error"]["code"] == "rate_limited"
+    finally:
+        app.state.worker.stop()
+        if getattr(app.state.worker, "_thread", None):
+            app.state.worker._thread.join(timeout=5)

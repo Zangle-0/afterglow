@@ -53,6 +53,8 @@ from .video import VideoError, validate_video_file
 log = logging.getLogger("afterglow.api")
 
 _VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".qt", ".3gp"}
+_MAX_OPEN_SESSIONS_PER_IP_PER_EVENT = 8
+_UPLOAD_INIT_RATE_LIMIT = 60
 
 
 def api_error(
@@ -377,6 +379,8 @@ def register_api_routes(
     guest_secret = security.load_or_create_guest_secret(settings.config_dir)
     app.state.guest_secret = guest_secret
     storage_cache: dict = {"at": 0.0, "payload": None}
+    init_ip_lock = threading.Lock()
+    init_sessions_by_ip: dict[tuple[str, str], set[str]] = {}
 
     def client_ip(request: Request) -> str:
         peer = request.client.host if request.client else "unknown"
@@ -1587,15 +1591,35 @@ def register_api_routes(
                 "ffmpeg_unavailable",
                 _video_unavailable_message(),
             )
-        session = db.create_upload_session(
-            session_id=sessions.new_session_id(),
-            event_id=event_id,
-            guest_name=sanitize_label(nickname),
-            filename=clean_filename,
-            total_size=total_size,
-            chunk_size=sessions.CHUNK_SIZE,
-            expires_at=sessions.new_expiry(),
-        )
+        ip = client_ip(request)
+        if not limiter.allow(f"upload_init:{ip}", _UPLOAD_INIT_RATE_LIMIT):
+            return rate_limit_error()
+        active_ids = {row["id"] for row in open_sessions}
+        with init_ip_lock:
+            for key in [k for k in init_sessions_by_ip if k[0] == event_id]:
+                kept = init_sessions_by_ip[key] & active_ids
+                if kept:
+                    init_sessions_by_ip[key] = kept
+                else:
+                    del init_sessions_by_ip[key]
+            ip_key = (event_id, ip)
+            ip_open = init_sessions_by_ip.get(ip_key, set())
+            if len(ip_open) >= _MAX_OPEN_SESSIONS_PER_IP_PER_EVENT:
+                return api_error(
+                    429,
+                    "too_many_uploads",
+                    "Too many unfinished uploads from your address. Try again later.",
+                )
+            session = db.create_upload_session(
+                session_id=sessions.new_session_id(),
+                event_id=event_id,
+                guest_name=sanitize_label(nickname),
+                filename=clean_filename,
+                total_size=total_size,
+                chunk_size=sessions.CHUNK_SIZE,
+                expires_at=sessions.new_expiry(),
+            )
+            init_sessions_by_ip.setdefault(ip_key, set()).add(session["id"])
         return JSONResponse(
             {
                 "session_id": session["id"],
