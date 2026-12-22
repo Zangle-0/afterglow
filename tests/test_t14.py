@@ -193,3 +193,17 @@ def test_r4_release_workflow_verifies_tag_and_guards_latest():
     assert 'if [ "$HIGHEST_TAG" = "$GITHUB_REF_NAME" ]' in text
     assert 'if [ "$LATEST" = "true" ]' in text
     assert "--latest=false" in text
+
+# -- R5: ZIP components avoid Windows reserved device names --------------
+
+
+def test_r5_zip_component_avoids_windows_reserved_names():
+    from afterglow.api import _zip_component
+
+    assert _zip_component("CON.jpg", "file") == "CON_.jpg"
+    assert _zip_component("aux", "file") == "aux_"
+    assert _zip_component("COM1.png", "file") == "COM1_.png"
+    assert _zip_component("lpt9.txt", "file") == "lpt9_.txt"
+    assert _zip_component("NUL", "file") == "NUL_"
+    assert _zip_component("IMG_0001.jpg", "file") == "IMG_0001.jpg"
+    assert _zip_component("console.jpg", "file") == "console.jpg"

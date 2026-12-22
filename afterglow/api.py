@@ -262,12 +262,26 @@ class _ZipQueueWriter:
         raise io.UnsupportedOperation("seek")
 
 
+# Windows device names are reserved even with an extension (CON.jpg).
+_ZIP_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
 def _zip_component(raw: str, fallback: str) -> str:
     """One safe ZIP path component, valid when extracted on Windows too.
 
-    Windows rejects <>:"/\\|?* and control characters in file names, and
-    can choke on very long names, so the component is sanitized, stripped of
-    trailing dots/spaces and capped while keeping its extension.
+    Windows rejects <>:"/\\|?* and control characters in file names, reserves
+    device names even with an extension, and can choke on very long names, so
+    the component is sanitized, stripped of trailing dots/spaces, capped while
+    keeping its extension, and reserved names get a trailing underscore.
     """
     name = (raw or "").replace("\\", "/").rsplit("/", 1)[-1]
     cleaned = _ZIP_INVALID_CHARS.sub("_", name)
@@ -278,6 +292,9 @@ def _zip_component(raw: str, fallback: str) -> str:
         room = ZIP_COMPONENT_MAX - len(suffix)
         stem = cleaned[:room].rstrip(". ") or "file"
         cleaned = stem + suffix
+    head, dot, rest = cleaned.partition(".")
+    if head.upper() in _ZIP_RESERVED_NAMES:
+        cleaned = head + "_" + (dot + rest if dot else "")
     return cleaned
 
 
