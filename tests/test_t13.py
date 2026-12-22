@@ -308,3 +308,103 @@ def test_r4_sweep_levels_and_corruption(monkeypatch, tmp_path):
         assert any(
             task["state"] == "queued" for task in db.list_tasks(upload["id"])
         )
+
+# -- R5: batch upload serialization ----------------------------------------
+
+
+@contextmanager
+def _count_db_connections(monkeypatch):
+    from afterglow.db import Database
+
+    original = Database._connect
+    counter = {"n": 0}
+
+    @contextmanager
+    def counting(self):
+        counter["n"] += 1
+        with original(self) as conn:
+            yield conn
+
+    monkeypatch.setattr(Database, "_connect", counting)
+    try:
+        yield counter
+    finally:
+        monkeypatch.setattr(Database, "_connect", original)
+
+
+def _stop_worker(app) -> None:
+    worker = app.state.worker
+    worker.stop()
+    if worker._thread:
+        worker._thread.join(timeout=5)
+
+
+def test_r5_gallery_serialization_query_count_is_constant(monkeypatch, tmp_path):
+    from support import upload_bytes
+
+    with _app_client(monkeypatch, tmp_path) as (client, app):
+        api_login(client)
+        small = api_create_event(client, "One")
+        upload_bytes(client, small, _jpeg_bytes(), filename="one.jpg")
+        large = api_create_event(client, "Three")
+        for index in range(3):
+            upload_bytes(client, large, _jpeg_bytes(), filename=f"p{index}.jpg")
+        _stop_worker(app)
+        # Warm the guest identity cookie for both events.
+        client.get(f"/api/v1/events/{small}")
+        client.get(f"/api/v1/events/{large}")
+        with _count_db_connections(monkeypatch) as one:
+            assert client.get(f"/api/v1/events/{small}/gallery").status_code == 200
+        with _count_db_connections(monkeypatch) as three:
+            assert client.get(f"/api/v1/events/{large}/gallery").status_code == 200
+        print(
+            "[evidence] gallery DB connections:"
+            f" 1 upload={one['n']}, 3 uploads={three['n']}"
+        )
+        assert one["n"] == three["n"]
+
+
+def test_r5_batch_serialization_matches_single(monkeypatch, tmp_path):
+    from afterglow import api as api_module
+    from afterglow.db import STATUS_PUBLISH_FAILED
+    from support import upload_bytes
+
+    with _app_client(monkeypatch, tmp_path) as (client, app):
+        api_login(client)
+        event_id = api_create_event(client, "Equality")
+        upload_bytes(client, event_id, _jpeg_bytes(), filename="a.jpg")
+        failed = upload_bytes(
+            client, event_id, _jpeg_bytes(), filename="b.jpg"
+        ).json()
+        _stop_worker(app)
+        db = app.state.db
+        db.set_upload_status(failed["id"], STATUS_PUBLISH_FAILED)
+        task_id = db.create_task(failed["id"], "photo_pipeline")
+        with db._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET state = 'failed', last_error = ? WHERE id = ?",
+                ("image_decode_failed", task_id),
+            )
+        rows = db.list_uploads(event_id)
+        guest_key = "guest-key-for-equality"
+        with db._connect() as conn:
+            conn.execute(
+                "INSERT INTO likes (upload_id, guest_key, created_at)"
+                " VALUES (?, ?, ?)",
+                (rows[0]["id"], guest_key, "2026-01-01T00:00:00Z"),
+            )
+            conn.execute(
+                "UPDATE uploads SET like_count = 1 WHERE id = ?", (rows[0]["id"],)
+            )
+        rows = db.list_uploads(event_id)
+        for host in (True, False):
+            singles = [
+                api_module.serialize_upload(
+                    db, row, host=host, guest_key=guest_key
+                )
+                for row in rows
+            ]
+            batch = api_module.serialize_uploads(
+                db, rows, host=host, guest_key=guest_key
+            )
+            assert batch == singles

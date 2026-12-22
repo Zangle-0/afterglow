@@ -66,12 +66,27 @@ def api_error(
     return JSONResponse({"error": error}, status_code=status_code)
 
 
-def serialize_upload(
-    db: Database,
+def _upload_media_ready(upload: dict) -> bool:
+    return (
+        upload["status"] == "active"
+        and upload.get("task_state") == UPLOAD_TASK_DONE
+    )
+
+
+def _upload_failed(upload: dict) -> bool:
+    return upload["status"] == STATUS_PUBLISH_FAILED or (
+        upload.get("task_state") == UPLOAD_TASK_FAILED
+        and upload["status"] != STATUS_DELETED
+    )
+
+
+def _serialize_upload_payload(
     upload: dict,
     *,
-    host: bool = False,
-    guest_key: str | None = None,
+    host: bool,
+    liked: bool,
+    variants: list[dict],
+    failure_error: str | None,
 ) -> dict:
     duration_s = upload.get("duration_s")
     if upload.get("kind", "photo") in ("video", "live") and duration_s is not None:
@@ -96,14 +111,11 @@ def serialize_upload(
         "task_state": upload.get("task_state", UPLOAD_TASK_DONE),
         "featured": bool(upload.get("featured")),
         "like_count": int(upload.get("like_count") or 0),
-        "liked": db.has_liked(upload["id"], guest_key),
+        "liked": liked,
     }
-    if (
-        upload["status"] == "active"
-        and upload.get("task_state") == UPLOAD_TASK_DONE
-    ):
+    if _upload_media_ready(upload):
         media = {}
-        for variant in db.list_variants(upload["id"]):
+        for variant in variants:
             media[variant["kind"]] = (
                 f"/media/{upload['event_id']}/{upload['media_token']}/"
                 f"{variant['kind']}"
@@ -111,14 +123,11 @@ def serialize_upload(
         if media:
             payload["media"] = media
     if host:
-        failed = upload["status"] == STATUS_PUBLISH_FAILED or (
-            upload.get("task_state") == UPLOAD_TASK_FAILED
-            and upload["status"] != STATUS_DELETED
-        )
-        if failed:
-            stored = db.get_last_task_error(upload["id"])
+        if _upload_failed(upload):
             payload["failure_code"] = (
-                stored if stored in pipeline.FAILURE_CODES else "unknown"
+                failure_error
+                if failure_error in pipeline.FAILURE_CODES
+                else "unknown"
             )
         else:
             payload["failure_code"] = None
@@ -128,6 +137,60 @@ def serialize_upload(
             else None
         )
     return payload
+
+
+def serialize_upload(
+    db: Database,
+    upload: dict,
+    *,
+    host: bool = False,
+    guest_key: str | None = None,
+) -> dict:
+    return _serialize_upload_payload(
+        upload,
+        host=host,
+        liked=db.has_liked(upload["id"], guest_key),
+        variants=(
+            db.list_variants(upload["id"])
+            if _upload_media_ready(upload)
+            else []
+        ),
+        failure_error=(
+            db.get_last_task_error(upload["id"])
+            if host and _upload_failed(upload)
+            else None
+        ),
+    )
+
+
+def serialize_uploads(
+    db: Database,
+    uploads: list[dict],
+    *,
+    host: bool = False,
+    guest_key: str | None = None,
+) -> list[dict]:
+    """Batch serialize_upload: one likes query, variants query and failure
+    query for the whole page instead of two or three per upload."""
+    rows = list(uploads)
+    if not rows:
+        return []
+    ids = [int(row["id"]) for row in rows]
+    media_ids = [row["id"] for row in rows if _upload_media_ready(row)]
+    variants = db.list_variants_for_uploads(media_ids)
+    liked_ids = db.liked_upload_ids(guest_key, ids)
+    failed_ids = [row["id"] for row in rows if host and _upload_failed(row)]
+    errors = db.last_task_errors(failed_ids) if failed_ids else {}
+    return [
+        _serialize_upload_payload(
+            row,
+            host=host,
+            liked=int(row["id"]) in liked_ids,
+            variants=variants.get(int(row["id"]), []),
+            failure_error=errors.get(int(row["id"])),
+        )
+        for row in rows
+    ]
 
 
 def serialize_message(message: dict) -> dict:
@@ -1093,9 +1156,7 @@ def register_api_routes(
             uploader=uploader,
         )
         return {
-            "uploads": [
-                serialize_upload(db, upload, host=True) for upload in rows
-            ],
+            "uploads": serialize_uploads(db, rows, host=True),
             "next_cursor": next_cursor,
             "next_since": next_since,
         }
@@ -1319,15 +1380,9 @@ def register_api_routes(
         )
         response = JSONResponse(
             {
-                "uploads": [
-                    serialize_upload(
-                        db,
-                        upload,
-                        host=host,
-                        guest_key=guest_key,
-                    )
-                    for upload in rows
-                ],
+                "uploads": serialize_uploads(
+                    db, rows, host=host, guest_key=guest_key
+                ),
                 "next_cursor": next_cursor,
                 "next_since": next_since,
             }

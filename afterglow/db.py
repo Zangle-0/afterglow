@@ -867,6 +867,26 @@ class Database:
             ).fetchone()
         return row["last_error"] if row else None
 
+    def last_task_errors(self, upload_ids: list[int]) -> dict[int, str]:
+        """Batch form of get_last_task_error for a whole page."""
+        ids = [int(value) for value in upload_ids]
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT t.upload_id, t.last_error FROM tasks t JOIN ("
+                " SELECT MAX(id) AS id FROM tasks"
+                f" WHERE upload_id IN ({placeholders}) GROUP BY upload_id"
+                ") latest ON latest.id = t.id",
+                ids,
+            ).fetchall()
+        return {
+            int(row["upload_id"]): row["last_error"]
+            for row in rows
+            if row["last_error"] is not None
+        }
+
     def count_uploads(self, event_id: str) -> int:
         with self._connect() as conn:
             row = conn.execute(
@@ -958,6 +978,22 @@ class Database:
                 (upload_id, guest_key),
             ).fetchone()
         return row is not None
+
+    def liked_upload_ids(
+        self, guest_key: str | None, upload_ids: list[int]
+    ) -> set[int]:
+        """Batch form of has_liked: one query for a whole page."""
+        ids = [int(value) for value in upload_ids]
+        if not guest_key or not ids:
+            return set()
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT upload_id FROM likes WHERE guest_key = ?"
+                f" AND upload_id IN ({placeholders})",
+                [guest_key, *ids],
+            ).fetchall()
+        return {int(row["upload_id"]) for row in rows}
 
     def reset_likes(self, upload_id: int) -> int:
         with self._connect() as conn:
@@ -1396,6 +1432,26 @@ class Database:
                 (upload_id,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def list_variants_for_uploads(
+        self, upload_ids: list[int]
+    ) -> dict[int, list[dict]]:
+        """Batch form of list_variants: one query for a whole page."""
+        ids = [int(value) for value in upload_ids]
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM variants"
+                f" WHERE upload_id IN ({placeholders})"
+                " ORDER BY upload_id, kind",
+                ids,
+            ).fetchall()
+        grouped: dict[int, list[dict]] = {}
+        for row in rows:
+            grouped.setdefault(int(row["upload_id"]), []).append(dict(row))
+        return grouped
 
     def delete_variants(self, upload_id: int) -> None:
         with self._connect() as conn:
