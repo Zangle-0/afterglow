@@ -28,7 +28,7 @@ on the gallery and big screen after metadata-safe processing.
 > backup. Keep your own copies; a backup script and restore steps are
 > in [DEPLOYMENT.md](DEPLOYMENT.md#backup-and-restore).
 
-## Status: v0.13.4 — reliability and security hardening from an external code review: SQLite WAL mode, security response headers, per-IP upload limits, faster ZIP export and gallery queries, gentler screen polling (on v0.13.3: portrait photos, videos and live photos fit the lightbox on every screen; v0.13.2: live-event fixes for HDR video, weak-signal uploads, themed-screen QR code, danmaku lanes; v0.13.0: likes, five themes with theme music, storage dashboard, redesigned create panel)
+## Status: v0.14.0 — correctness and performance fixes from a full-repository code review: uploads can no longer be interrupted by background cleanup, media probing and chunk assembly no longer freeze other guests, passcode events unlock without an admin password, and large galleries stay fast (on v0.13.4: reliability and security hardening — SQLite WAL mode, security response headers, per-IP upload limits; v0.13.3: portrait photos, videos and live photos fit the lightbox on every screen; v0.13.2: live-event fixes for HDR video, weak-signal uploads, themed-screen QR code, danmaku lanes; v0.13.0: likes, five themes with theme music, storage dashboard, redesigned create panel)
 
 The full chain works end to end: create event → QR upload → resumable
 chunked upload → background processing → gallery, big-screen slideshow
