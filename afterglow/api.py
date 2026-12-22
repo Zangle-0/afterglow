@@ -468,6 +468,57 @@ def register_api_routes(
     storage_lock = threading.Lock()
     init_ip_lock = threading.Lock()
     init_sessions_by_ip: dict[tuple[str, str], set[str]] = {}
+    # Received chunks/bytes per upload session, maintained incrementally so a
+    # chunk PUT does not re-list the partial directory and stat every chunk on
+    # every request (500 MB at 256 KB is ~2000 chunks). Rebuilt from disk once
+    # after a restart; the complete endpoint still validates against the real
+    # files, so this cache is never the source of truth for completeness.
+    received_cache: dict[str, dict] = {}
+    received_lock = threading.Lock()
+    RECEIVED_CACHE_MAX = 1024
+
+    def drop_received_state(session_id: str) -> None:
+        with received_lock:
+            received_cache.pop(session_id, None)
+
+    def received_state(session: dict) -> dict:
+        session_id = session["id"]
+        with received_lock:
+            entry = received_cache.get(session_id)
+        if entry is not None:
+            return entry
+        chunks = sessions.received_chunks(
+            settings.upload_dir, session["event_id"], session_id, db=db
+        )
+        directory = sessions.partial_dir(
+            settings.upload_dir, session["event_id"], session_id, db=db
+        )
+        total = 0
+        for chunk_index in chunks:
+            try:
+                total += (directory / f"{chunk_index}.part").stat().st_size
+            except OSError:
+                pass
+        entry = {"chunks": set(chunks), "bytes": total}
+        with received_lock:
+            entry = received_cache.setdefault(session_id, entry)
+        # One-time resync of the DB column after a restart.
+        db.update_session_received(session_id, entry["bytes"])
+        return entry
+
+    def prune_received_state() -> None:
+        with received_lock:
+            if len(received_cache) <= RECEIVED_CACHE_MAX:
+                return
+        unfinished = {
+            row["id"]
+            for state in (SESSION_OPEN, SESSION_COMPLETING)
+            for row in db.list_sessions(state=state)
+        }
+        with received_lock:
+            for session_id in list(received_cache):
+                if session_id not in unfinished:
+                    del received_cache[session_id]
 
     def client_ip(request: Request) -> str:
         peer = request.client.host if request.client else "unknown"
@@ -682,6 +733,7 @@ def register_api_routes(
             )
         if sessions.session_expired(session):
             sessions.expire_session(db, settings.upload_dir, session)
+            drop_received_state(session_id)
             return event, None, api_error(
                 409, "session_closed", "This upload session has expired."
             )
@@ -1652,6 +1704,7 @@ def register_api_routes(
             event_id=event_id,
             recover_completing=False,
         )
+        prune_received_state()
         open_sessions = [
             row
             for row in db.list_sessions(event_id=event_id, state=SESSION_OPEN)
@@ -1746,26 +1799,24 @@ def register_api_routes(
                 400, "invalid_request", "Chunk size does not match."
             )
         try:
-            received = sessions.write_chunk(
+            sessions.write_chunk(
                 settings.upload_dir,
                 event_id,
                 session_id,
                 index,
                 payload,
                 db=db,
+                with_received=False,
             )
-            directory = sessions.partial_dir(
-                settings.upload_dir, event_id, session_id, db=db
-            )
-            received_total = 0
-            for chunk_index in received:
-                try:
-                    received_total += (
-                        directory / f"{chunk_index}.part"
-                    ).stat().st_size
-                except OSError:
-                    pass
-            db.update_session_received(session_id, received_total)
+            entry = received_state(session)
+            with received_lock:
+                if index not in entry["chunks"]:
+                    entry["chunks"].add(index)
+                    entry["bytes"] += len(payload)
+                    # Inside the lock so concurrent new chunks cannot write
+                    # an older byte total back to the database.
+                    db.update_session_received(session_id, entry["bytes"])
+                received = sorted(entry["chunks"])
         except OSError:
             return api_error(
                 503, "storage_unavailable", "Storage is temporarily unavailable."
@@ -1863,6 +1914,7 @@ def register_api_routes(
             sessions.cleanup_partial(
                 settings.upload_dir, event_id, session_id, db=db
             )
+            drop_received_state(session_id)
 
         def release_session() -> None:
             current = db.get_upload_session(event_id, session_id)
@@ -2010,6 +2062,7 @@ def register_api_routes(
             sessions.cleanup_partial(
                 settings.upload_dir, event_id, session_id, db=db
             )
+            drop_received_state(session_id)
             upload = db.get_upload(upload_id)
             payload = serialize_upload(db, upload)
             worker.enqueue(upload_id, f"{upload_kind}_pipeline")

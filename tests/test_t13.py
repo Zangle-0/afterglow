@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 from PIL import Image
+import pytest
 
 from afterglow import sessions
 from afterglow.config import Settings
@@ -25,6 +26,24 @@ from support import (
     init_upload,
     put_chunk,
 )
+
+
+@pytest.fixture(autouse=True)
+def _quiesce_import_time_worker():
+    """Keep the worker started by importing afterglow.main out of measurements.
+
+    Importing the module creates the default app in the current directory and
+    starts its task worker (known review item #5, out of T13 scope). Its 0.5s
+    claim poll opens SQLite connections that would randomly inflate the
+    connection-counting guards below.
+    """
+    from afterglow.main import app as module_app
+
+    worker = module_app.state.worker
+    worker.stop()
+    if worker._thread:
+        worker._thread.join(timeout=5)
+    yield
 
 
 def _db(tmp_path: Path) -> Database:
@@ -408,3 +427,72 @@ def test_r5_batch_serialization_matches_single(monkeypatch, tmp_path):
                 db, rows, host=host, guest_key=guest_key
             )
             assert batch == singles
+
+# -- R6: incremental received-chunk maintenance ---------------------------
+
+
+def test_r6_duplicate_put_is_idempotent(monkeypatch, tmp_path):
+    with _app_client(monkeypatch, tmp_path) as (client, app):
+        api_login(client)
+        event_id = api_create_event(client, "Dup")
+        init = init_upload(client, event_id, "dup.jpg", 10)
+        session_id = init.json()["session_id"]
+        assert put_chunk(
+            client, event_id, session_id, 0, b"0123456789"
+        ).json()["received_chunks"] == [0]
+        assert put_chunk(
+            client, event_id, session_id, 0, b"0123456789"
+        ).json()["received_chunks"] == [0]
+        session = app.state.db.get_upload_session(event_id, session_id)
+        print(f"[evidence] received_bytes after duplicate PUT: {session['received_bytes']}")
+        assert session["received_bytes"] == 10
+
+
+def test_r6_incremental_scan_and_restart_rebuild(monkeypatch, tmp_path):
+    with _app_client(monkeypatch, tmp_path) as (client, app):
+        api_login(client)
+        event_id = api_create_event(client, "Incremental")
+        chunk_size = 256 * 1024
+        payloads = [b"a" * chunk_size, b"b" * chunk_size, b"c" * chunk_size]
+        init = init_upload(
+            client, event_id, "big.jpg", sum(len(p) for p in payloads)
+        )
+        session_id = init.json()["session_id"]
+        assert init.json()["chunk_size"] == chunk_size
+        scans = [0]
+        original = sessions.received_chunks
+
+        def counting(*args, **kwargs):
+            scans[0] += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(sessions, "received_chunks", counting)
+        received = set()
+        for index in (2, 0, 1):
+            response = put_chunk(
+                client, event_id, session_id, index, payloads[index]
+            )
+            assert response.status_code == 200, response.text
+            received.add(index)
+            assert response.json()["received_chunks"] == sorted(received)
+            session = app.state.db.get_upload_session(event_id, session_id)
+            assert session["received_bytes"] == sum(
+                len(payloads[i]) for i in received
+            )
+        print(f"[evidence] directory scans for 3 chunk PUTs: {scans[0]}")
+        assert scans[0] == 1
+
+    # New app process: the in-memory state starts empty and is rebuilt from
+    # the chunk files on first access, then stays incremental.
+    fresh = create_app(Settings())
+    with TestClient(fresh) as client2:
+        response = put_chunk(client2, event_id, session_id, 0, payloads[0])
+        assert response.status_code == 200, response.text
+        assert response.json()["received_chunks"] == [0, 1, 2]
+        session = fresh.state.db.get_upload_session(event_id, session_id)
+        print(
+            "[evidence] scans after restart + one PUT:"
+            f" {scans[0]}, received_bytes={session['received_bytes']}"
+        )
+        assert scans[0] == 2
+        assert session["received_bytes"] == sum(len(p) for p in payloads)

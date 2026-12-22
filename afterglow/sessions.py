@@ -135,7 +135,14 @@ def write_chunk(
     payload: bytes,
     *,
     db: Database | None = None,
-) -> list[int]:
+    with_received: bool = True,
+) -> list[int] | None:
+    """Atomically write one chunk.
+
+    with_received=False skips re-listing the session directory: the caller
+    (api upload_chunk) maintains the received set incrementally. The default
+    keeps the historical behaviour of returning the directory truth.
+    """
     path = chunk_path(data_dir, event_id, session_id, index, db=db)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
@@ -144,6 +151,8 @@ def write_chunk(
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
+    if not with_received:
+        return None
     return received_chunks(data_dir, event_id, session_id, db=db)
 
 
