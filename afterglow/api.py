@@ -391,11 +391,16 @@ def register_api_routes(
     event_unlocked,
     is_admin,
     worker,
+    guest_secret: str,
 ) -> None:
     limiter = RateLimiter()
     app.state.rate_limiter = limiter
-    guest_secret = security.load_or_create_guest_secret(settings.config_dir)
     app.state.guest_secret = guest_secret
+    # Event cookies are signed with the admin password when configured; with
+    # no admin password they use the persistent guest secret so passcode
+    # events stay unlockable (validation in main.event_unlocked uses the
+    # same expression).
+    event_secret = settings.admin_password or guest_secret
     storage_cache: dict = {"at": 0.0, "payload": None}
     storage_lock = threading.Lock()
     init_ip_lock = threading.Lock()
@@ -1265,7 +1270,7 @@ def register_api_routes(
         response.set_cookie(
             security.event_cookie_name(event_id),
             security.event_cookie_value(
-                settings.admin_password,
+                event_secret,
                 event_id,
                 event["passcode_hash"],
                 days=settings.admin_session_days,

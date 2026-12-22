@@ -30,8 +30,11 @@ def _db(tmp_path: Path) -> Database:
 
 
 @contextmanager
-def _app_client(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")
+def _app_client(monkeypatch, tmp_path: Path, *, admin_password="test-admin-password"):
+    if admin_password is None:
+        monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    else:
+        monkeypatch.setenv("ADMIN_PASSWORD", admin_password)
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "data"))
     monkeypatch.delenv("DATA_DIR", raising=False)
@@ -177,3 +180,36 @@ def test_r2_theme_music_probe_does_not_block_event_loop(monkeypatch, tmp_path):
             f"/healthz took {elapsed:.3f}s while theme music was being probed"
         )
         assert result["response"].status_code == 201, result["response"].text
+
+# -- R3: passcode events unlock without ADMIN_PASSWORD ---------------------
+
+
+def _locked_event(app, passcode: str = "secret-pass") -> str:
+    from afterglow import security
+
+    event = app.state.db.create_event(
+        security.new_event_id(), "Locked", security.hash_passcode(passcode)
+    )
+    return event["id"]
+
+
+def test_r3_passcode_event_unlocks_without_admin_password(monkeypatch, tmp_path):
+    with _app_client(monkeypatch, tmp_path, admin_password=None) as (client, app):
+        event_id = _locked_event(app)
+        unlock = client.post(
+            f"/api/v1/events/{event_id}/unlock", json={"passcode": "secret-pass"}
+        )
+        assert unlock.status_code == 204, unlock.text
+        gallery = client.get(f"/api/v1/events/{event_id}/gallery")
+        print(f"[evidence] gallery after unlock without ADMIN_PASSWORD: {gallery.status_code}")
+        assert gallery.status_code == 200, gallery.text
+
+
+def test_r3_passcode_event_unlock_regression_with_admin_password(monkeypatch, tmp_path):
+    with _app_client(monkeypatch, tmp_path) as (client, app):
+        event_id = _locked_event(app)
+        unlock = client.post(
+            f"/api/v1/events/{event_id}/unlock", json={"passcode": "secret-pass"}
+        )
+        assert unlock.status_code == 204, unlock.text
+        assert client.get(f"/api/v1/events/{event_id}/gallery").status_code == 200

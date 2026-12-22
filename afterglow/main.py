@@ -165,6 +165,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # -- helpers -----------------------------------------------------
 
+    # One persistent secret for guest identity cookies; event cookies fall
+    # back to it when no admin password is configured (otherwise a passcode
+    # event could never be unlocked: signing with an empty secret produces a
+    # cookie that validation always rejects).
+    guest_secret = security.load_or_create_guest_secret(settings.config_dir)
+    event_secret = settings.admin_password or guest_secret
+
     def is_admin(request: Request) -> bool:
         return security.is_admin_cookie(
             settings.admin_password, request.cookies.get(ADMIN_COOKIE)
@@ -176,7 +183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if is_admin(request):
             return True
         return security.is_event_cookie(
-            settings.admin_password,
+            event_secret,
             event["id"],
             event["passcode_hash"],
             request.cookies.get(security.event_cookie_name(event["id"])),
@@ -186,7 +193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.worker = worker
     app.router.on_shutdown.append(worker.stop)
     api.register_api_routes(
-        app, db, settings, event_unlocked, is_admin, worker
+        app, db, settings, event_unlocked, is_admin, worker, guest_secret
     )
 
     # -- health ------------------------------------------------------
