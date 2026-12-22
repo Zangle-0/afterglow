@@ -262,6 +262,13 @@ restore steps above. Always keep the backup made before upgrading.
   boxes with ACL-based storage, ensure the same uid/gid has write
   permission on both mounted directories.
 
+- **Slow startup on a large library:** the startup sweep uses a fast
+  variant check (recorded size only) and queues missing renders in the
+  background, so boot does not hash every published byte; the container
+  health check allows a 60s start period. A same-size corrupted variant
+  is not detected at startup — use the host retry/restore action (which
+  re-verifies with sha256) when you suspect disk corruption.
+
 - **Port already in use:** check with `ss -ltnp | grep ':8000'`,
   change `PORT` in `.env` (host port), and recreate with `docker compose
   -f docker-compose.hub.yml up -d` (or `docker compose up -d`).

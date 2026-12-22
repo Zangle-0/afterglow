@@ -1428,12 +1428,28 @@ def sweep_event(
 
 
 def sweep_all(
-    db: Database, upload_dir: Path, *, defer_video: bool = False
+    db: Database,
+    upload_dir: Path,
+    *,
+    defer_video: bool = False,
+    fast_variants: bool = False,
 ) -> None:
+    """Sweep every event.
+
+    fast_variants=True only compares variant sizes. Startup uses it so a big
+    library does not block boot (and the container health check) on hashing
+    every published byte; a same-size corrupted variant is therefore not
+    detected at startup and is left to an explicit repair (retry/restore) or
+    a full sweep call.
+    """
     for event in db.list_events():
         try:
             sweep_event(
-                db, upload_dir, event["id"], defer_video=defer_video
+                db,
+                upload_dir,
+                event["id"],
+                defer_video=defer_video,
+                fast_variants=fast_variants,
             )
         except Exception:
             log.exception("startup sweep failed for event %s", event["id"])

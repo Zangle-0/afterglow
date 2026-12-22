@@ -36,3 +36,90 @@ def test_r1_reconcile_frontend_behaviour():
         "updated": 1,
         "backoff": [21000, 30000],
     }
+
+# -- R2: startup sweep uses the fast variant check ------------------------
+
+
+def _jpeg_bytes() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 48), (60, 120, 180)).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def _settings(monkeypatch, tmp_path):
+    from afterglow.config import Settings
+
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    return Settings()
+
+
+def _stop_worker(app) -> None:
+    worker = app.state.worker
+    worker.stop()
+    if worker._thread:
+        worker._thread.join(timeout=5)
+
+
+def _uploaded_event(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from afterglow.main import create_app
+    from support import api_create_event, api_login, upload_bytes
+
+    settings = _settings(monkeypatch, tmp_path)
+    app = create_app(settings)
+    client = TestClient(app)
+    try:
+        api_login(client)
+        event_id = api_create_event(client, "Startup")
+        uploaded = upload_bytes(
+            client, event_id, _jpeg_bytes(), filename="startup.jpg"
+        )
+        assert uploaded.status_code == 200, uploaded.text
+    finally:
+        _stop_worker(app)
+        client.close()
+    return settings, event_id, uploaded.json()["id"]
+
+
+def test_r2_startup_sweep_skips_sha256(monkeypatch, tmp_path):
+    from afterglow import pipeline
+    from afterglow.main import create_app
+    from afterglow.tasks import TaskWorker
+
+    settings, _event_id, _upload_id = _uploaded_event(monkeypatch, tmp_path)
+    counter = [0]
+    original = pipeline._sha256
+
+    def counting(data):
+        counter[0] += 1
+        return original(data)
+
+    monkeypatch.setattr(pipeline, "_sha256", counting)
+    monkeypatch.setattr(TaskWorker, "start", lambda self: None)
+    create_app(settings)
+    print(f"[evidence] sha256 calls during startup sweep: {counter[0]}")
+    assert counter[0] == 0
+
+
+def test_r2_startup_sweep_queues_size_mismatch(monkeypatch, tmp_path):
+    from afterglow.db import Database
+    from afterglow.main import create_app
+    from afterglow.tasks import TaskWorker
+
+    settings, _event_id, upload_id = _uploaded_event(monkeypatch, tmp_path)
+    db = Database(settings.db_path, settings.upload_dir)
+    variant = db.list_variants(upload_id)[0]
+    path = settings.upload_dir / variant["path"]
+    path.write_bytes(path.read_bytes() + b"x")
+    monkeypatch.setattr(TaskWorker, "start", lambda self: None)
+    app = create_app(settings)
+    tasks = app.state.db.list_tasks(upload_id)
+    assert any(task["state"] == "queued" for task in tasks), tasks

@@ -170,7 +170,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # orphans out, missing photo variants regenerated, legacy T1 uploads
     # published (or marked publish_failed) for the first time. Missing
     # variants are queued so large transcodes/backfills do not block startup.
-    pipeline.sweep_all(db, settings.upload_dir, defer_video=True)
+    pipeline.sweep_all(
+        db, settings.upload_dir, defer_video=True, fast_variants=True
+    )
     sessions.sweep_expired_sessions(db, settings.upload_dir)
     missing_tools = video.missing_media_tools()
     if missing_tools:
