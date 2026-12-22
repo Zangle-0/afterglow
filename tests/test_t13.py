@@ -627,3 +627,38 @@ def test_r9_assets_are_cached_immutably(monkeypatch, tmp_path):
         )
         admin = client.get("/admin")
         assert "immutable" not in (admin.headers.get("cache-control") or "")
+
+# -- R10: ZIP entry names are extraction-safe -----------------------------
+
+
+def test_r10_zip_entry_names_are_windows_safe(monkeypatch, tmp_path):
+    import zipfile
+
+    from afterglow import api as api_module
+    from support import upload_bytes
+
+    with _app_client(monkeypatch, tmp_path) as (client, _app):
+        api_login(client)
+        event_id = api_create_event(client, "Zip")
+        bad = 'a<b>c:d"e|f?g*h.jpg'
+        long_name = "L" * 300 + ".jpg"
+        upload_bytes(client, event_id, _jpeg_bytes(), filename=bad)
+        upload_bytes(client, event_id, _jpeg_bytes(), filename=long_name)
+        upload_bytes(client, event_id, _jpeg_bytes(), filename="IMG_0001.jpg")
+        response = client.get(f"/api/v1/admin/events/{event_id}/export.zip")
+        assert response.status_code == 200, response.text
+        archive = zipfile.ZipFile(io.BytesIO(response.content))
+        names = archive.namelist()
+        print(f"[evidence] zip entries: {names}")
+        for entry in names:
+            for part in entry.split("/"):
+                assert not set(part) & set('<>:"|?*'), entry
+                assert not any(ord(ch) < 32 for ch in part), entry
+                assert part == part.strip(" ."), entry
+        components = [entry.split("/")[-1].split("_", 1)[1] for entry in names]
+        assert all(
+            len(component) <= api_module.ZIP_COMPONENT_MAX
+            for component in components
+        ), components
+        assert any(entry.endswith("_IMG_0001.jpg") for entry in names)
+        assert any(component.endswith(".jpg") for component in components)

@@ -11,6 +11,7 @@ import ipaddress
 import logging
 import os
 import queue
+import re
 import secrets
 import threading
 import time
@@ -52,6 +53,11 @@ from .uploads import (
 from .video import VideoError, validate_video_file
 
 log = logging.getLogger("afterglow.api")
+
+# ZIP entry name cap: long enough for any normal camera file name, short
+# enough to extract on Windows (260-char total path limit).
+ZIP_COMPONENT_MAX = 120
+_ZIP_INVALID_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 
 _VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".qt", ".3gp"}
 _MAX_OPEN_SESSIONS_PER_IP_PER_EVENT = 8
@@ -257,11 +263,22 @@ class _ZipQueueWriter:
 
 
 def _zip_component(raw: str, fallback: str) -> str:
+    """One safe ZIP path component, valid when extracted on Windows too.
+
+    Windows rejects <>:"/\\|?* and control characters in file names, and
+    can choke on very long names, so the component is sanitized, stripped of
+    trailing dots/spaces and capped while keeping its extension.
+    """
     name = (raw or "").replace("\\", "/").rsplit("/", 1)[-1]
-    cleaned = "".join(
-        ch for ch in name if ch.isprintable() and ch not in '/\\'
-    ).strip()
-    return cleaned or fallback
+    cleaned = _ZIP_INVALID_CHARS.sub("_", name)
+    cleaned = "".join(ch for ch in cleaned if ch.isprintable()).strip()
+    cleaned = cleaned.rstrip(". ") or fallback
+    if len(cleaned) > ZIP_COMPONENT_MAX:
+        suffix = Path(cleaned).suffix[:16]
+        room = ZIP_COMPONENT_MAX - len(suffix)
+        stem = cleaned[:room].rstrip(". ") or "file"
+        cleaned = stem + suffix
+    return cleaned
 
 
 def stream_zip_export(uploads: list[dict], upload_dir: Path):
