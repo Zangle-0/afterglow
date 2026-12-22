@@ -111,6 +111,7 @@ def test_t11_h2_bad_theme_color_warns_and_shows_fallback_qr(server: T11Server):
             "Page.addScriptToEvaluateOnNewDocument",
             {
                 "source": """
+                    try { window.localStorage.setItem('pa_locale', 'zh-CN'); } catch (e) {}
                     window.__t11Warnings = [];
                     const __warn = console.warn;
                     console.warn = (...args) => {
