@@ -4,12 +4,14 @@
 
 from __future__ import annotations
 
+import io
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from afterglow import sessions
 from afterglow.config import Settings
@@ -213,3 +215,96 @@ def test_r3_passcode_event_unlock_regression_with_admin_password(monkeypatch, tm
         )
         assert unlock.status_code == 204, unlock.text
         assert client.get(f"/api/v1/events/{event_id}/gallery").status_code == 200
+
+# -- R4: post-publish sweep must not re-hash variants ----------------------
+
+
+def _jpeg_bytes() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 48), (60, 120, 180)).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def test_r4_publish_sweep_does_not_rehash_variants(monkeypatch, tmp_path):
+    from afterglow import pipeline
+    from support import upload_bytes
+
+    with _app_client(monkeypatch, tmp_path) as (client, _app):
+        api_login(client)
+        event_id = api_create_event(client, "Sweep")
+        counter = [0]
+        original_sha = pipeline._sha256
+
+        def counting(data):
+            counter[0] += 1
+            return original_sha(data)
+
+        monkeypatch.setattr(pipeline, "_sha256", counting)
+        original_sweep = pipeline.sweep_event
+        deltas = []
+
+        def spy(*args, **kwargs):
+            before = counter[0]
+            try:
+                return original_sweep(*args, **kwargs)
+            finally:
+                deltas.append(counter[0] - before)
+
+        monkeypatch.setattr(pipeline, "sweep_event", spy)
+        uploaded = upload_bytes(client, event_id, _jpeg_bytes(), filename="sweep.jpg")
+        assert uploaded.status_code == 200, uploaded.text
+        print(f"[evidence] variant hash calls during publish sweep: {deltas}")
+        assert deltas and deltas[-1] == 0
+
+
+def test_r4_sweep_levels_and_corruption(monkeypatch, tmp_path):
+    from afterglow import pipeline
+    from support import upload_bytes
+
+    with _app_client(monkeypatch, tmp_path) as (client, app):
+        api_login(client)
+        event_id = api_create_event(client, "Levels")
+        uploaded = upload_bytes(client, event_id, _jpeg_bytes(), filename="levels.jpg")
+        assert uploaded.status_code == 200, uploaded.text
+        worker = app.state.worker
+        worker.stop()
+        if worker._thread:
+            worker._thread.join(timeout=5)
+        db = app.state.db
+        upload_dir = app.state.settings.upload_dir
+        upload = db.list_uploads(event_id)[0]
+
+        counter = [0]
+        original_sha = pipeline._sha256
+
+        def counting(data):
+            counter[0] += 1
+            return original_sha(data)
+
+        monkeypatch.setattr(pipeline, "_sha256", counting)
+        pipeline.sweep_event(db, upload_dir, event_id, fast_variants=True)
+        fast_calls = counter[0]
+        pipeline.sweep_event(db, upload_dir, event_id)
+        full_calls = counter[0] - fast_calls
+        print(f"[evidence] sweep hash calls: fast={fast_calls} full={full_calls}")
+        assert fast_calls == 0
+        assert full_calls > 0
+
+        # Same-size corruption: the fast path trusts the recorded size...
+        variant = db.list_variants(upload["id"])[0]
+        path = upload_dir / variant["path"]
+        payload = path.read_bytes()
+        path.write_bytes(b"\x00" * len(payload))
+        pipeline.sweep_event(
+            db, upload_dir, event_id, defer_video=True, fast_variants=True
+        )
+        assert not [
+            task
+            for task in db.list_tasks(upload["id"])
+            if task["state"] in ("queued", "running")
+        ]
+        # ...while the full path still detects it and queues regeneration.
+        pipeline.sweep_event(db, upload_dir, event_id, defer_video=True)
+        assert any(
+            task["state"] == "queued" for task in db.list_tasks(upload["id"])
+        )

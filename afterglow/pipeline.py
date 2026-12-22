@@ -367,7 +367,18 @@ def _make_variant(
     return buffer.getvalue(), image.width, image.height
 
 
-def _variants_present(db: Database, upload_dir: Path, upload: dict) -> bool:
+def _variants_present(
+    db: Database, upload_dir: Path, upload: dict, *, fast: bool = False
+) -> bool:
+    """Whether every expected variant exists and matches its record.
+
+    ``fast`` only compares the recorded byte size against the file size.
+    Post-publish sweeps use it so publishing one photo does not re-hash the
+    whole event (a 500-photo event would otherwise read gigabytes per
+    upload). The trade-off: a same-size corrupted file is not detected by
+    the fast path; startup and explicit repair sweeps keep the full sha256
+    check as the backstop.
+    """
     for kind in expected_variant_kinds(upload.get("kind", "photo")):
         variant = db.get_variant(upload["id"], kind)
         if variant is None:
@@ -375,7 +386,13 @@ def _variants_present(db: Database, upload_dir: Path, upload: dict) -> bool:
         path = upload_dir / variant["path"]
         if not path.is_file():
             return False
-        if _sha256(path.read_bytes()) != variant["sha256"]:
+        if fast:
+            try:
+                if path.stat().st_size != int(variant["bytes"]):
+                    return False
+            except (OSError, TypeError, ValueError):
+                return False
+        elif _sha256(path.read_bytes()) != variant["sha256"]:
             return False
     return True
 
@@ -831,7 +848,9 @@ def _process_live_bundle(
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     log.info("live %s: published (%dx%d static + preview)", upload_id, width, height)
     if sweep_after:
-        sweep_event(db, upload_dir, upload["event_id"])
+        sweep_event(
+            db, upload_dir, upload["event_id"], fast_variants=True
+        )
     return {"status": db_module.STATUS_ACTIVE, "skipped": False}
 
 
@@ -1021,7 +1040,9 @@ def process_upload(
         return {"status": db_module.STATUS_DELETED, "skipped": True}
     log.info("upload %s: published (%s, %dx%d)", upload_id, kind, width, height)
     if sweep_after:
-        sweep_event(db, upload_dir, upload["event_id"])
+        sweep_event(
+            db, upload_dir, upload["event_id"], fast_variants=True
+        )
     return {"status": db_module.STATUS_ACTIVE, "skipped": False}
 
 
@@ -1223,7 +1244,9 @@ def _process_video(
         preview_height,
     )
     if sweep_after:
-        sweep_event(db, upload_dir, upload["event_id"])
+        sweep_event(
+            db, upload_dir, upload["event_id"], fast_variants=True
+        )
     return {"status": db_module.STATUS_ACTIVE, "skipped": False}
 
 
@@ -1279,7 +1302,12 @@ def restore_upload(db: Database, upload_dir: Path, upload_id: int) -> dict | Non
 
 
 def sweep_event(
-    db: Database, upload_dir: Path, event_id: str, *, defer_video: bool = False
+    db: Database,
+    upload_dir: Path,
+    event_id: str,
+    *,
+    defer_video: bool = False,
+    fast_variants: bool = False,
 ) -> dict:
     removed = 0
     regenerated = 0
@@ -1360,7 +1388,9 @@ def sweep_event(
     for upload in uploads:
         if upload["status"] != db_module.STATUS_ACTIVE:
             continue
-        if not _variants_present(db, upload_dir, upload):
+        if not _variants_present(
+            db, upload_dir, upload, fast=fast_variants
+        ):
             if defer_video:
                 # Startup: queue missing large/backfill/video tasks instead of
                 # blocking availability (T6 I-7 and existing T2b behavior).
