@@ -176,3 +176,20 @@ def test_r3_assembly_resolves_event_once(tmp_path, monkeypatch):
     assert size == sum(len(p) for p in payloads)
     assert digest == hashlib.sha256(b"".join(payloads)).hexdigest()
     assert calls[0] <= 2
+
+# -- R4: release workflow tag/version and latest guards -------------------
+
+
+def test_r4_release_workflow_verifies_tag_and_guards_latest():
+    text = (
+        ROOT / ".github" / "workflows" / "release.yml"
+    ).read_text(encoding="utf-8")
+    # 1) A tag push must match the project version before anything is built.
+    assert "Verify tag matches project version" in text
+    assert 'TAG_VERSION="${GITHUB_REF_NAME#v}"' in text
+    assert "tomllib.load(open('pyproject.toml','rb'))" in text
+    # 2) latest only moves when this tag is the highest version tag.
+    assert "git tag --list 'v*' --sort=-v:refname" in text
+    assert 'if [ "$HIGHEST_TAG" = "$GITHUB_REF_NAME" ]' in text
+    assert 'if [ "$LATEST" = "true" ]' in text
+    assert "--latest=false" in text
