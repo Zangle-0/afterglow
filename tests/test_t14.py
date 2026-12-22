@@ -123,3 +123,56 @@ def test_r2_startup_sweep_queues_size_mismatch(monkeypatch, tmp_path):
     app = create_app(settings)
     tasks = app.state.db.list_tasks(upload_id)
     assert any(task["state"] == "queued" for task in tasks), tasks
+
+# -- R3: assembly resolves the partial directory once --------------------
+
+
+def test_r3_assembly_resolves_event_once(tmp_path, monkeypatch):
+    import hashlib
+
+    from afterglow import api as api_module
+    from afterglow import sessions
+    from afterglow.db import Database
+
+    db = Database(tmp_path / "config" / "afterglow.db", tmp_path / "data")
+    event = db.create_event("ev-r3", "R3", None)
+    session_id = "session-r3"
+    payloads = [b"a" * 10, b"b" * 10, b"c" * 10, b"d" * 10]
+    db.create_upload_session(
+        session_id=session_id,
+        event_id=event["id"],
+        guest_name="guest",
+        filename="a.jpg",
+        total_size=sum(len(p) for p in payloads),
+        chunk_size=256 * 1024,
+        expires_at=sessions.new_expiry(),
+    )
+    for index, payload in enumerate(payloads):
+        sessions.write_chunk(
+            tmp_path / "data", event["id"], session_id, index, payload, db=db
+        )
+    assembled = (
+        sessions.partial_dir(tmp_path / "data", event["id"], session_id, db=db)
+        / ".assembled-test.tmp"
+    )
+
+    calls = [0]
+    original = Database.get_event
+
+    def counting(self, event_id):
+        calls[0] += 1
+        return original(self, event_id)
+
+    monkeypatch.setattr(Database, "get_event", counting)
+    size, digest = api_module._assemble_chunks(
+        tmp_path / "data",
+        event["id"],
+        session_id,
+        len(payloads),
+        db,
+        assembled,
+    )
+    print(f"[evidence] get_event calls during 4-chunk assembly: {calls[0]}")
+    assert size == sum(len(p) for p in payloads)
+    assert digest == hashlib.sha256(b"".join(payloads)).hexdigest()
+    assert calls[0] <= 2

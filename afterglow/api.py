@@ -481,11 +481,13 @@ def _assemble_chunks(
     digest = hashlib.sha256()
     size = 0
     assembled.parent.mkdir(parents=True, exist_ok=True)
+    # Resolve the partial directory once: chunk_path would look up the event
+    # (twice) per chunk, i.e. thousands of SQLite connections for a large
+    # video. The file name stays exactly <index>.part.
+    directory = sessions.partial_dir(data_dir, event_id, session_id, db=db)
     with assembled.open("wb") as out:
         for index in range(total_chunks):
-            data = sessions.chunk_path(
-                data_dir, event_id, session_id, index, db=db
-            ).read_bytes()
+            data = (directory / f"{index}.part").read_bytes()
             out.write(data)
             digest.update(data)
             size += len(data)

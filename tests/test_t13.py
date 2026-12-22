@@ -667,6 +667,8 @@ def test_r10_zip_entry_names_are_windows_safe(monkeypatch, tmp_path):
 
 
 def test_r11_assembly_does_not_block_event_loop(monkeypatch, tmp_path):
+    from afterglow import api as api_module
+
     with _app_client(monkeypatch, tmp_path) as (client, _app):
         api_login(client)
         event_id = api_create_event(client, "Assembly")
@@ -676,17 +678,14 @@ def test_r11_assembly_does_not_block_event_loop(monkeypatch, tmp_path):
         assert put_chunk(client, event_id, session_id, 0, payload).status_code == 200
 
         started = threading.Event()
-        original_chunk_path = sessions.chunk_path
-        slept = [False]
+        original_assemble = api_module._assemble_chunks
 
-        def slow_chunk_path(*args, **kwargs):
-            if not slept[0]:
-                slept[0] = True
-                started.set()
-                time.sleep(0.5)
-            return original_chunk_path(*args, **kwargs)
+        def slow_assemble(*args, **kwargs):
+            started.set()
+            time.sleep(0.5)
+            return original_assemble(*args, **kwargs)
 
-        monkeypatch.setattr(sessions, "chunk_path", slow_chunk_path)
+        monkeypatch.setattr(api_module, "_assemble_chunks", slow_assemble)
         client.get("/healthz")  # warm the health probe before measuring
         result = {}
 
