@@ -94,7 +94,12 @@ class TaskWorker:
                 self._run_task(task)
             finally:
                 try:
-                    sessions.sweep_expired_sessions(self.db, self.data_dir)
+                    # A post-task sweep must never recover a session that a
+                    # guest's upload_complete is still assembling: only the
+                    # startup sweep may reset completing sessions.
+                    sessions.sweep_expired_sessions(
+                        self.db, self.data_dir, recover_completing=False
+                    )
                 except Exception:
                     log.exception("session sweep after task failed")
 
