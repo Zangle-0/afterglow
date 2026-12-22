@@ -309,29 +309,6 @@ restore steps above. Always keep the backup made before upgrading.
 | `AFTERGLOW_IMAGE` | no | Docker Hub image repository override (default `docker.io/zangle/afterglow`). |
 | `AFTERGLOW_TAG` | no | Image tag for the Hub Compose file (default `latest`; pin e.g. `0.10.0`). |
 
-## Configuration
-
-| Variable | Required | Meaning |
-| --- | --- | --- |
-| `ADMIN_PASSWORD` | yes | Host admin password (single shared secret; generate random). |
-| `LAN_BASE_URL` | no | LAN base URL for the on-site QR (no trailing slash). Falls back to the request Host. |
-| `PUBLIC_BASE_URL` | no | Public HTTPS base URL; when the current origin's host matches it, the QR code is labelled 公网, otherwise 局域网. |
-| `TRUSTED_PROXY_CIDRS` | no | Comma-separated CIDRs whose TCP peer may supply `X-Forwarded-For` for rate limiting (empty = never trust; e.g. `127.0.0.1/32` for a same-host Lucky proxy). |
-| `ADMIN_SESSION_DAYS` | no | Lifetime of admin and guest-event cookies in days (default `30`). |
-| `COOKIE_SECURE` | no | `auto` (default: Secure when `PUBLIC_BASE_URL` is HTTPS), `true`, or `false` for admin and event cookies. |
-| `MAX_OPEN_SESSIONS_PER_EVENT` | no | Maximum simultaneous unfinished upload sessions per event (default `32`). |
-| `MAX_INFLIGHT_MB_PER_EVENT` | no | Maximum declared in-flight upload size per event in MB (default `2048`). |
-| `PORT` | no | Host listen port in Compose (default `8000`). Invalid numeric values, out-of-range values, or `MAX_VIDEO_MB < MAX_UPLOAD_MB` fail startup with the variable name and value. |
-| `MAX_UPLOAD_MB` | no | Per-photo upload limit in MB (default `25`). |
-| `MAX_VIDEO_MB` | no | Per-video upload limit in MB (default `500`); duration is uncapped. |
-| `CONFIG_DIR` | no | Config root (default `./config`, `/app/config` in Docker): SQLite DB + optional `afterglow.env`. |
-| `UPLOAD_DIR` | no | Uploads root (default `./data`, `/app/data` in Docker): originals, variants, partial chunks. |
-| `DATA_DIR` | no | Legacy single-dir override: if set alone, config and upload both use this directory (old layout, no migration). |
-| `AFTERGLOW_UID` | no | Host uid the container runs as (Compose default `1000`; set to `$(id -u)` in Quick start). |
-| `AFTERGLOW_GID` | no | Host gid the container runs as (Compose default `1000`). |
-| `AFTERGLOW_IMAGE` | no | Docker Hub image repository override (default `docker.io/zangle/afterglow`). |
-| `AFTERGLOW_TAG` | no | Image tag for the Hub Compose file (default `latest`; pin e.g. `0.10.0`). |
-
 ## Deployment verification
 
 - **Multi-stage Docker image**: the T5 v0.9.0 image was built on the NAS
@@ -355,7 +332,8 @@ restore steps above. Always keep the backup made before upgrading.
   GitHub issues is very welcome. Running the arm64 image
   (device or emulation) is still a pending verification item. The
   GitHub Actions release workflow rebuilds the same multi-arch manifest
-  with `docker/setup-qemu-action` + `docker/build-push-action`.
+  on native runners (`ubuntu-latest` amd64 + `ubuntu-24.04-arm`) with
+  `docker/build-push-action`.
 - The development host has no Docker daemon, so local verification
   covers the Python test suite, Vite build/static consistency, the
   Quick-start environment/commands, backup/restore rehearsal and the

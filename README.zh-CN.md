@@ -51,7 +51,7 @@
 ## 功能
 
 - **扫码上传、免账号** —— 宾客扫码、填昵称即可上传；单个二维码按访问方式（局域网/公网）自动适配。
-- **断点续传** —— 1MB 分片、字节进度、停滞检测与自动重试；处理中占位卡就绪后原地变成照片，新照片实时上墙不用刷新。
+- **断点续传** —— 256 KB 分片、字节进度、停滞检测与自动重试；处理中占位卡就绪后原地变成照片，新照片实时上墙不用刷新。
 - **画廊与大图** —— 顶部主图轮播、瀑布流网格、大图渐进加载、滑动切换、双指缩放与全屏，实况照片打开自动播放一遍。
 - **大屏轮播** —— 照片轮播带进度条与滑动切换，视频只在画廊里看；留言以弹幕飘过大屏（默认开启，可关闭）。
 - **实况照片** —— Android Motion Photo（含新版 Container 格式）可在画廊播放，已用 Pixel 真机文件验证。iPhone Live Photo 配对为实验性功能：iOS 网页选图只发送静帧，宾客须在「文件」App 中把照片与同名 MOV 一起上传；配对按同主名、拍摄时间相差 10 秒内匹配，任意到达顺序均可。真机 MOV 终验尚未完成——iPhone 动效请按尽力而为理解，Android 为正式支持路径。
@@ -72,9 +72,9 @@
 services:
   afterglow:
     image: docker.io/zangle/afterglow:latest
-    # 以你自己的用户运行，挂载目录才可写。默认 1000 适配大多数
-    # 单用户 Linux；若 `id -u` 输出不同，按实际值设 AFTERGLOW_UID/GID。
-    user: "${AFTERGLOW_UID:-1000}:${AFTERGLOW_GID:-1000}"
+    # 以你自己的用户运行，挂载目录才可写。10001 是镜像内置用户；
+    # 若 `id -u` 输出不同，按实际值设 AFTERGLOW_UID/GID。
+    user: "${AFTERGLOW_UID:-10001}:${AFTERGLOW_GID:-10001}"
     restart: unless-stopped
     ports:
       - "8000:8000"
@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 | `MAX_UPLOAD_MB` | 否 | 单张照片上限 MB（默认 `25`）。 |
 | `MAX_VIDEO_MB` | 否 | 单个视频上限 MB（默认 `500`）。 |
 | `CONFIG_DIR` / `UPLOAD_DIR` | 否 | 配置目录（数据库 + `afterglow.env`）/ 上传目录，默认 `./config`、`./data`。 |
-| `AFTERGLOW_UID` / `AFTERGLOW_GID` | 否 | 容器运行的宿主 uid/gid（Compose 默认 `1000`；不设 `user:` 映射时镜像内置用户为 `10001`）。 |
+| `AFTERGLOW_UID` / `AFTERGLOW_GID` | 否 | 容器运行的宿主 uid/gid（Compose 默认 `10001`，即镜像内置用户；若挂载目录属于你本人，改为你的宿主 uid/gid）。 |
 | `AFTERGLOW_TAG` | 否 | Hub 镜像标签（默认 `latest`）。 |
 
 完整参考（含旧 `DATA_DIR` 兼容行为）见 [DEPLOYMENT.zh-CN.md](DEPLOYMENT.zh-CN.md#配置)。

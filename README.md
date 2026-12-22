@@ -64,7 +64,7 @@ Captured from a local instance with synthetic demo data.
 
 - **QR upload, no accounts** — guests scan, pick a nickname, upload.
   One origin-aware QR code adapts to LAN or public access.
-- **Resumable uploads** — 1MB chunks, byte progress, stall detection,
+- **Resumable uploads** — 256 KB chunks, byte progress, stall detection,
   automatic retries; processing placeholder cards turn into photos in
   place, and new photos appear live without refreshing.
 - **Gallery + lightbox** — rotating hero photo, masonry grid,
@@ -109,9 +109,9 @@ services:
   afterglow:
     image: docker.io/zangle/afterglow:latest
     # Run as your own user so the bind-mounted folders stay writable.
-    # The default 1000 matches most single-user Linux installs; if
-    # `id -u` prints something else, set AFTERGLOW_UID/GID accordingly.
-    user: "${AFTERGLOW_UID:-1000}:${AFTERGLOW_GID:-1000}"
+    # 10001 is the image's built-in user; if `id -u` prints something
+    # else, set AFTERGLOW_UID/GID to your host uid/gid.
+    user: "${AFTERGLOW_UID:-10001}:${AFTERGLOW_GID:-10001}"
     restart: unless-stopped
     ports:
       - "8000:8000"
@@ -161,7 +161,7 @@ backup/restore and upgrades: see [DEPLOYMENT.md](DEPLOYMENT.md).
 | `MAX_UPLOAD_MB` | no | Per-photo limit in MB (default `25`). |
 | `MAX_VIDEO_MB` | no | Per-video limit in MB (default `500`). |
 | `CONFIG_DIR` / `UPLOAD_DIR` | no | Config root (DB + `afterglow.env`) / uploads root. Defaults `./config`, `./data`. |
-| `AFTERGLOW_UID` / `AFTERGLOW_GID` | no | Host uid/gid the container runs as (Compose default `1000`; the image's built-in user is `10001` when no `user:` mapping is set). |
+| `AFTERGLOW_UID` / `AFTERGLOW_GID` | no | Host uid/gid the container runs as (Compose default `10001`, the image's built-in user; set it to your host uid/gid when the bind-mounted folders are owned by you). |
 | `AFTERGLOW_TAG` | no | Hub image tag (default `latest`). |
 
 Full reference, including legacy `DATA_DIR` behaviour:

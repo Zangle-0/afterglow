@@ -63,7 +63,7 @@ Prefer pinning a version? Use a release tag instead of `latest`, e.g.
 
 - **One QR code per event** — origin-aware (labels itself 公网 / 局域网
   depending on how guests reach it), passcode gate optional.
-- **Guest uploads without accounts** — nickname only, resumable 1MB
+- **Guest uploads without accounts** — nickname only, resumable 256 KB
   chunk uploads with stall detection and automatic retries, works on
   flaky venue Wi-Fi and mobile networks.
 - **Files you can read without the app** — each event is a dated, named folder of originals with their original filenames; derived thumbnails live in a hidden `.published` cache that rebuilds itself. Upload quotas, expiring admin sessions and a trusted-proxy boundary guard the public upload link.

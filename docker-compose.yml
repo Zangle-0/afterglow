@@ -24,6 +24,14 @@ services:
       MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-25}"
       # Optional: per-video upload size limit in megabytes.
       MAX_VIDEO_MB: "${MAX_VIDEO_MB:-500}"
+      # Optional runtime tuning; defaults match afterglow.config.Settings.
+      # CIDRs trusted to supply X-Forwarded-For (empty = never trust).
+      TRUSTED_PROXY_CIDRS: "${TRUSTED_PROXY_CIDRS:-}"
+      # auto = Secure when PUBLIC_BASE_URL is HTTPS, else true/false.
+      COOKIE_SECURE: "${COOKIE_SECURE:-auto}"
+      ADMIN_SESSION_DAYS: "${ADMIN_SESSION_DAYS:-30}"
+      MAX_OPEN_SESSIONS_PER_EVENT: "${MAX_OPEN_SESSIONS_PER_EVENT:-32}"
+      MAX_INFLIGHT_MB_PER_EVENT: "${MAX_INFLIGHT_MB_PER_EVENT:-2048}"
       CONFIG_DIR: /app/config
       UPLOAD_DIR: /app/data
       PORT: "8000"

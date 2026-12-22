@@ -336,11 +336,15 @@ def _count_db_connections(monkeypatch):
     from afterglow.db import Database
 
     original = Database._connect
+    owner = threading.get_ident()
     counter = {"n": 0}
 
     @contextmanager
     def counting(self):
-        counter["n"] += 1
+        # Only count connections opened by the calling thread: background
+        # workers left by other tests poll SQLite and would inflate the count.
+        if threading.get_ident() == owner:
+            counter["n"] += 1
         with original(self) as conn:
             yield conn
 
@@ -359,28 +363,29 @@ def _stop_worker(app) -> None:
 
 
 def test_r5_gallery_serialization_query_count_is_constant(monkeypatch, tmp_path):
+    from afterglow import api as api_module
     from support import upload_bytes
 
     with _app_client(monkeypatch, tmp_path) as (client, app):
         api_login(client)
-        small = api_create_event(client, "One")
-        upload_bytes(client, small, _jpeg_bytes(), filename="one.jpg")
-        large = api_create_event(client, "Three")
+        event_id = api_create_event(client, "Queries")
         for index in range(3):
-            upload_bytes(client, large, _jpeg_bytes(), filename=f"p{index}.jpg")
+            upload_bytes(client, event_id, _jpeg_bytes(), filename=f"p{index}.jpg")
         _stop_worker(app)
-        # Warm the guest identity cookie for both events.
-        client.get(f"/api/v1/events/{small}")
-        client.get(f"/api/v1/events/{large}")
-        with _count_db_connections(monkeypatch) as one:
-            assert client.get(f"/api/v1/events/{small}/gallery").status_code == 200
-        with _count_db_connections(monkeypatch) as three:
-            assert client.get(f"/api/v1/events/{large}/gallery").status_code == 200
+        db = app.state.db
+        rows = db.list_uploads(event_id)
+        guest_key = "guest-key-for-counting"
+        with _count_db_connections(monkeypatch) as singles:
+            for row in rows:
+                api_module.serialize_upload(db, row, guest_key=guest_key)
+        with _count_db_connections(monkeypatch) as batch:
+            api_module.serialize_uploads(db, rows, guest_key=guest_key)
         print(
-            "[evidence] gallery DB connections:"
-            f" 1 upload={one['n']}, 3 uploads={three['n']}"
+            "[evidence] serialization DB connections:"
+            f" singles={singles['n']} (N={len(rows)}), batch={batch['n']}"
         )
-        assert one["n"] == three["n"]
+        assert singles["n"] == 2 * len(rows)
+        assert batch["n"] == 2
 
 
 def test_r5_batch_serialization_matches_single(monkeypatch, tmp_path):
@@ -496,3 +501,105 @@ def test_r6_incremental_scan_and_restart_rebuild(monkeypatch, tmp_path):
         )
         assert scans[0] == 2
         assert session["received_bytes"] == sum(len(p) for p in payloads)
+
+# -- R7: theme music ETag must not hash the whole file ---------------------
+
+
+def test_r7_theme_music_etag_uses_stat_not_content(monkeypatch, tmp_path):
+    import os
+
+    with _app_client(monkeypatch, tmp_path) as (client, app):
+        api_login(client)
+        event_id = api_create_event(client, "Music")
+        music_dir = app.state.settings.upload_dir / "theme-music"
+        music_dir.mkdir(parents=True, exist_ok=True)
+        path = music_dir / "afterglow-test.mp3"
+        path.write_bytes(b"ID3" + b"\x00" * 32)
+        app.state.db.upsert_theme_music(
+            theme="afterglow",
+            stored_name=path.name,
+            original_name="t.mp3",
+            size_bytes=path.stat().st_size,
+            duration_sec=1.0,
+        )
+        original = Path.read_bytes
+        reads = [0]
+
+        def counting(self):
+            if self == path:
+                reads[0] += 1
+            return original(self)
+
+        monkeypatch.setattr(Path, "read_bytes", counting)
+        first = client.get(f"/api/v1/events/{event_id}/theme-music")
+        assert first.status_code == 200, first.text
+        etag = first.headers["etag"]
+        print(f"[evidence] theme music content reads: {reads[0]}, etag={etag}")
+        assert reads[0] == 0
+        second = client.get(
+            f"/api/v1/events/{event_id}/theme-music",
+            headers={"If-None-Match": etag},
+        )
+        assert second.status_code == 304
+        assert second.headers["etag"] == etag
+        path.write_bytes(b"ID3" + b"\x00" * 64)
+        changed = client.get(f"/api/v1/events/{event_id}/theme-music")
+        assert changed.status_code == 200
+        assert changed.headers["etag"] != etag
+        etag2 = changed.headers["etag"]
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        touched = client.get(f"/api/v1/events/{event_id}/theme-music")
+        assert touched.headers["etag"] != etag2
+
+# -- R8: documentation and Compose consistency ----------------------------
+
+
+def test_r8_compose_forwards_configuration_defaults(monkeypatch, tmp_path):
+    for name in (
+        "TRUSTED_PROXY_CIDRS",
+        "COOKIE_SECURE",
+        "ADMIN_SESSION_DAYS",
+        "MAX_OPEN_SESSIONS_PER_EVENT",
+        "MAX_INFLIGHT_MB_PER_EVENT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    settings = Settings()
+    expected = {
+        "TRUSTED_PROXY_CIDRS": "",
+        "COOKIE_SECURE": settings.cookie_secure,
+        "ADMIN_SESSION_DAYS": str(settings.admin_session_days),
+        "MAX_OPEN_SESSIONS_PER_EVENT": str(settings.max_open_sessions_per_event),
+        "MAX_INFLIGHT_MB_PER_EVENT": str(
+            settings.max_inflight_bytes // (1024 * 1024)
+        ),
+    }
+    assert expected == {
+        "TRUSTED_PROXY_CIDRS": "",
+        "COOKIE_SECURE": "auto",
+        "ADMIN_SESSION_DAYS": "30",
+        "MAX_OPEN_SESSIONS_PER_EVENT": "32",
+        "MAX_INFLIGHT_MB_PER_EVENT": "2048",
+    }
+    for compose in ("docker-compose.yml", "docker-compose.hub.yml"):
+        text = Path(compose).read_text(encoding="utf-8")
+        for name, default in expected.items():
+            assert f'{name}: "${{{name}:-{default}}}"' in text, (compose, name)
+
+
+def test_r8_docs_match_code_and_are_not_duplicated():
+    chunk_kb = sessions.CHUNK_SIZE // 1024
+    readme = Path("README.md").read_text(encoding="utf-8")
+    assert f"- **Resumable uploads** — {chunk_kb} KB chunks" in readme
+    assert "AFTERGLOW_UID:-10001" in readme
+    readme_zh = Path("README.zh-CN.md").read_text(encoding="utf-8")
+    assert f"{chunk_kb} KB 分片" in readme_zh
+    assert "AFTERGLOW_UID:-10001" in readme_zh
+    overview = Path("assets/dockerhub-overview.md").read_text(encoding="utf-8")
+    assert f"resumable {chunk_kb} KB" in overview
+    deployment = Path("DEPLOYMENT.md").read_text(encoding="utf-8")
+    assert deployment.count("## Configuration") == 1
+    assert "setup-qemu-action" not in deployment

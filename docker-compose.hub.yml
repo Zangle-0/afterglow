@@ -14,6 +14,12 @@ services:
       LAN_BASE_URL: "${LAN_BASE_URL:-}"
       MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-25}"
       MAX_VIDEO_MB: "${MAX_VIDEO_MB:-500}"
+      # Optional runtime tuning; defaults match afterglow.config.Settings.
+      TRUSTED_PROXY_CIDRS: "${TRUSTED_PROXY_CIDRS:-}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-auto}"
+      ADMIN_SESSION_DAYS: "${ADMIN_SESSION_DAYS:-30}"
+      MAX_OPEN_SESSIONS_PER_EVENT: "${MAX_OPEN_SESSIONS_PER_EVENT:-32}"
+      MAX_INFLIGHT_MB_PER_EVENT: "${MAX_INFLIGHT_MB_PER_EVENT:-2048}"
       CONFIG_DIR: /app/config
       UPLOAD_DIR: /app/data
       PORT: "8000"
