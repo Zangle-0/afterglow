@@ -1552,13 +1552,17 @@ def register_api_routes(
         if not path.is_file():
             return JSONResponse({"detail": "Not found."}, status_code=404)
         try:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            stat = path.stat()
         except OSError:
             return JSONResponse({"detail": "Not found."}, status_code=404)
         media_type = (
             "audio/mpeg" if path.suffix.lower() == ".mp3" else "audio/mp4"
         )
-        etag = f'"{digest}"'
+        # ETag from size + mtime_ns instead of a content hash: a Range probe
+        # asks for one byte, and hashing read the whole 20 MB file per request.
+        # The validator is weaker but changes on every replacement (uploads
+        # always write a new stored name, and mtime moves on rewrite).
+        etag = f'"{stat.st_size}-{stat.st_mtime_ns}"'
         headers = {
             "Cache-Control": "private, max-age=3600, must-revalidate",
             "ETag": etag,
