@@ -603,3 +603,27 @@ def test_r8_docs_match_code_and_are_not_duplicated():
     deployment = Path("DEPLOYMENT.md").read_text(encoding="utf-8")
     assert deployment.count("## Configuration") == 1
     assert "setup-qemu-action" not in deployment
+
+# -- R9: hashed assets are cached immutably --------------------------------
+
+
+def test_r9_assets_are_cached_immutably(monkeypatch, tmp_path):
+    with _app_client(monkeypatch, tmp_path) as (client, _app):
+        assets = Path("afterglow/static/assets")
+        sample = sorted(assets.glob("*.js"))[0]
+        response = client.get(f"/assets/{sample.name}")
+        assert response.status_code == 200
+        cache = response.headers.get("cache-control")
+        print(f"[evidence] {sample.name}: Cache-Control={cache}")
+        assert cache == "public, max-age=31536000, immutable"
+        cached = client.get(
+            f"/assets/{sample.name}",
+            headers={"If-None-Match": response.headers["etag"]},
+        )
+        assert cached.status_code == 304
+        assert (
+            cached.headers.get("cache-control")
+            == "public, max-age=31536000, immutable"
+        )
+        admin = client.get("/admin")
+        assert "immutable" not in (admin.headers.get("cache-control") or "")

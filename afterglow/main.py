@@ -32,6 +32,22 @@ ADMIN_COOKIE = security.ADMIN_COOKIE
 log = logging.getLogger("afterglow.main")
 
 
+class _ImmutableAssetFiles(StaticFiles):
+    """Static files under /assets, cached forever when served.
+
+    Vite emits content-hashed file names (for example ``index-CXsEJmVE.js``),
+    so a given URL never changes content and can be cached immutably.
+    """
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = (
+                "public, max-age=31536000, immutable"
+            )
+        return response
+
+
 def _safe_download_name(raw: str, fallback: str) -> str:
     name = (raw or "").replace("\\", "/").rsplit("/", 1)[-1]
     cleaned = "".join(
@@ -297,7 +313,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     assets_dir = STATIC_DIR / "assets"
     if assets_dir.is_dir():
-        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+        app.mount(
+            "/assets",
+            _ImmutableAssetFiles(directory=str(assets_dir)),
+            name="assets",
+        )
 
     def frontend_index() -> FileResponse | HTMLResponse:
         index = STATIC_DIR / "index.html"
