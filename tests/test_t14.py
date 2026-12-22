@@ -207,3 +207,20 @@ def test_r5_zip_component_avoids_windows_reserved_names():
     assert _zip_component("NUL", "file") == "NUL_"
     assert _zip_component("IMG_0001.jpg", "file") == "IMG_0001.jpg"
     assert _zip_component("console.jpg", "file") == "console.jpg"
+
+# -- R6: deployment docs agree with the Compose uid/gid -------------------
+
+
+def test_r6_deployment_docs_uid_matches_compose():
+    for compose in ("docker-compose.yml", "docker-compose.hub.yml"):
+        text = (ROOT / compose).read_text(encoding="utf-8")
+        assert "AFTERGLOW_UID:-10001" in text
+        assert "AFTERGLOW_GID:-10001" in text
+    deployment = (ROOT / "DEPLOYMENT.md").read_text(encoding="utf-8")
+    assert "default to `10001:10001`" in deployment
+    assert deployment.count("Compose default `10001`") == 2
+    assert "Compose default `1000`" not in deployment
+    zh = (ROOT / "DEPLOYMENT.zh-CN.md").read_text(encoding="utf-8")
+    assert "默认 `10001:10001`" in zh
+    assert zh.count("Compose 默认 `10001`") == 2
+    assert "Compose 默认 `1000`" not in zh

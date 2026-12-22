@@ -255,7 +255,7 @@ restore steps above. Always keep the backup made before upgrading.
   ffmpeg with libx264 in the image or use the supplied Docker image.
 
 - **Data volume permissions:** the container runs as
-  `AFTERGLOW_UID:AFTERGLOW_GID` (the provided Compose files default to `1000:1000`; the image's built-in user is `10001` when no `user:` mapping is set). If uploads or
+  `AFTERGLOW_UID:AFTERGLOW_GID` (the provided Compose files default to `10001:10001`, the image's built-in user; set it to your host uid/gid when the bind-mounted folders are owned by you). If uploads or
   startup fail with permission errors, make both `./config` and `./data`
   owned by that uid/gid, or set `AFTERGLOW_UID`/`AFTERGLOW_GID` in `.env`
   to `id -u`/`id -g` of the host owner and recreate the container. On NAS
@@ -311,8 +311,8 @@ restore steps above. Always keep the backup made before upgrading.
 | `CONFIG_DIR` | no | Config root (default `./config`, `/app/config` in Docker): SQLite DB + optional `afterglow.env`. |
 | `UPLOAD_DIR` | no | Uploads root (default `./data`, `/app/data` in Docker): originals, variants, partial chunks. |
 | `DATA_DIR` | no | Legacy single-dir override: if set alone, config and upload both use this directory (old layout, no migration). |
-| `AFTERGLOW_UID` | no | Host uid the container runs as (Compose default `1000`; set to `$(id -u)` in Quick start). |
-| `AFTERGLOW_GID` | no | Host gid the container runs as (Compose default `1000`). |
+| `AFTERGLOW_UID` | no | Host uid the container runs as (Compose default `10001`; set to `$(id -u)` when the mounted folders are owned by you). |
+| `AFTERGLOW_GID` | no | Host gid the container runs as (Compose default `10001`). |
 | `AFTERGLOW_IMAGE` | no | Docker Hub image repository override (default `docker.io/zangle/afterglow`). |
 | `AFTERGLOW_TAG` | no | Image tag for the Hub Compose file (default `latest`; pin e.g. `0.10.0`). |
 
