@@ -2,4 +2,4 @@
 # SPDX-License-Identifier: Apache-2.0
 """afterglow: self-hosted QR photo collection for gatherings."""
 
-__version__ = "0.13.3"
+__version__ = "0.13.4"
