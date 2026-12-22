@@ -20,6 +20,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from . import layout, pipeline, security, sessions, storage, theme_audio, themes
 from . import video as video_module
@@ -873,7 +874,9 @@ def register_api_routes(
         try:
             incoming.write_bytes(data)
             try:
-                probe = video_module.probe_audio(incoming)
+                # ffprobe is a blocking subprocess: keep it off the event loop
+                # so other guests' polls/uploads are not frozen meanwhile.
+                probe = await run_in_threadpool(video_module.probe_audio, incoming)
             except video_module.AudioError:
                 return api_error(
                     422,
@@ -1895,7 +1898,9 @@ def register_api_routes(
                         f"File is larger than the {settings.max_video_bytes // (1024 * 1024)} MB limit.",
                     )
                 try:
-                    validate_video_file(assembled)
+                    # ffprobe is a blocking subprocess; run it in the thread
+                    # pool so the event loop keeps serving other requests.
+                    await run_in_threadpool(validate_video_file, assembled)
                 except VideoError:
                     abort_session()
                     return api_error(

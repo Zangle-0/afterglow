@@ -4,15 +4,41 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
+from fastapi.testclient import TestClient
+
 from afterglow import sessions
+from afterglow.config import Settings
 from afterglow.db import SESSION_COMPLETING, SESSION_OPEN, Database
+from afterglow.main import create_app
 from afterglow.tasks import TaskWorker
+from support import (
+    api_create_event,
+    api_login,
+    complete_upload,
+    init_upload,
+    put_chunk,
+)
 
 
 def _db(tmp_path: Path) -> Database:
     return Database(tmp_path / "config" / "afterglow.db", tmp_path / "data")
+
+
+@contextmanager
+def _app_client(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("ADMIN_PASSWORD", "test-admin-password")
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("DATA_DIR", raising=False)
+    settings = Settings()
+    app = create_app(settings)
+    with TestClient(app) as client:
+        yield client, app
 
 
 # -- R1: worker sweep must not recover completing sessions ----------------
@@ -71,3 +97,83 @@ def test_r1_worker_sweep_keeps_completing_session(tmp_path, monkeypatch):
     sessions.sweep_expired_sessions(db, tmp_path / "data")
     assert db.get_upload_session(event["id"], "s-r1")["state"] == SESSION_OPEN
     assert not assembled.exists()
+
+# -- R2: synchronous media probes must not block the event loop ------------
+
+
+def test_r2_video_validation_does_not_block_event_loop(monkeypatch, tmp_path):
+    with _app_client(monkeypatch, tmp_path) as (client, _app):
+        api_login(client)
+        event_id = api_create_event(client, "Concurrency")
+        fake_video = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 8
+        init = init_upload(client, event_id, "clip.mp4", len(fake_video))
+        assert init.status_code == 201, init.text
+        session_id = init.json()["session_id"]
+        assert put_chunk(client, event_id, session_id, 0, fake_video).status_code == 200
+
+        started = threading.Event()
+
+        def slow_validate(path):
+            started.set()
+            time.sleep(0.5)
+            return {}
+
+        monkeypatch.setattr("afterglow.api.validate_video_file", slow_validate)
+        client.get("/healthz")  # warm the health probe before measuring
+        result = {}
+
+        def post_complete():
+            result["response"] = complete_upload(client, event_id, session_id)
+
+        thread = threading.Thread(target=post_complete)
+        thread.start()
+        try:
+            assert started.wait(5), "video validation did not start"
+            begin = time.monotonic()
+            health = client.get("/healthz")
+            elapsed = time.monotonic() - begin
+        finally:
+            thread.join(timeout=10)
+        assert health.status_code == 200
+        print(f"[evidence] /healthz during video validation: {elapsed:.3f}s")
+        assert elapsed < 0.3, (
+            f"/healthz took {elapsed:.3f}s while complete was validating video"
+        )
+        assert result["response"].status_code == 201, result["response"].text
+
+
+def test_r2_theme_music_probe_does_not_block_event_loop(monkeypatch, tmp_path):
+    with _app_client(monkeypatch, tmp_path) as (client, _app):
+        api_login(client)
+        started = threading.Event()
+
+        def slow_probe(path):
+            started.set()
+            time.sleep(0.5)
+            return {"duration_s": 1.0, "codec": "mp3"}
+
+        monkeypatch.setattr("afterglow.video.probe_audio", slow_probe)
+        client.get("/healthz")  # warm the health probe before measuring
+        result = {}
+
+        def post_music():
+            result["response"] = client.post(
+                "/api/v1/admin/theme-music/afterglow",
+                files={"file": ("t.mp3", b"ID3" + b"\x00" * 64, "audio/mpeg")},
+            )
+
+        thread = threading.Thread(target=post_music)
+        thread.start()
+        try:
+            assert started.wait(5), "audio probe did not start"
+            begin = time.monotonic()
+            health = client.get("/healthz")
+            elapsed = time.monotonic() - begin
+        finally:
+            thread.join(timeout=10)
+        assert health.status_code == 200
+        print(f"[evidence] /healthz during theme music probe: {elapsed:.3f}s")
+        assert elapsed < 0.3, (
+            f"/healthz took {elapsed:.3f}s while theme music was being probed"
+        )
+        assert result["response"].status_code == 201, result["response"].text
