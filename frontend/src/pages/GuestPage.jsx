@@ -22,6 +22,11 @@ import { useRouter, Link } from "../router.jsx";
 import { useToast } from "../components/Toast.jsx";
 import { applyTheme } from "../themes.js";
 import {
+  RECONCILE_MS,
+  nextReconcileDelay,
+  reconcileGallery,
+} from "../reconcile.js";
+import {
   aspectRatio,
   avatarColor,
   copyText,
@@ -139,6 +144,8 @@ export default function GuestPage({ eventId }) {
   const messagesPollingRef = useRef(false);
   const flashTimersRef = useRef(new Map());
   const pendingNewRef = useRef([]);
+  const galleryRef = useRef([]);
+  const lightboxIdRef = useRef(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -717,6 +724,104 @@ export default function GuestPage({ eventId }) {
       }),
     [gallery, filterType, onlyFeatured]
   );
+
+  useEffect(() => {
+    galleryRef.current = gallery;
+  }, [gallery]);
+
+  useEffect(() => {
+    lightboxIdRef.current =
+      lightboxIndex != null && filtered[lightboxIndex]
+        ? filtered[lightboxIndex].id
+        : null;
+  }, [filtered, lightboxIndex]);
+
+  // Low-frequency full-gallery reconcile (mirrors the screen's message
+  // reconcile): deletions never arrive through the incremental cursor, so a
+  // full fetch every RECONCILE_MS removes host-deleted rows. Failures keep the
+  // current gallery and back off; the since cursor is left untouched.
+  useEffect(() => {
+    if (!unlocked || galleryState !== "ready") return undefined;
+    let cancelled = false;
+    let timer = null;
+    let failures = 0;
+    let inflight = false;
+
+    const schedule = (ms) => {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(run, ms);
+    };
+
+    const run = async () => {
+      timer = null;
+      if (cancelled || inflight) return;
+      if (document.visibilityState !== "visible") {
+        schedule(RECONCILE_MS);
+        return;
+      }
+      inflight = true;
+      // Snapshot at request time: rows that arrive while this request is in
+      // flight are newer than the response and must never be removed.
+      const snapshot = new Set([
+        ...galleryRef.current.map((row) => row.id),
+        ...pendingNewRef.current.map((row) => row.id),
+      ]);
+      try {
+        const page = await guestGetAllGallery(eventId, {
+          uploader: filterUploader === "all" ? undefined : filterUploader,
+          sort: sortModeRef.current === "hot" ? "hot" : undefined,
+        });
+        if (cancelled || !mountedRef.current) return;
+        const rows = Array.isArray(page) ? page : page.uploads || [];
+        const serverIds = new Set(rows.map((row) => row.id));
+        const removedRows = galleryRef.current.filter(
+          (row) => snapshot.has(row.id) && !serverIds.has(row.id)
+        );
+        const result = reconcileGallery(galleryRef.current, rows, snapshot);
+        if (result.removedIds.length || result.updated) {
+          galleryRef.current = result.uploads;
+          setGallery(result.uploads);
+        }
+        if (removedRows.length) {
+          const removed = new Set(removedRows.map((row) => row.id));
+          setUploaderCounts((previous) => {
+            const next = { ...previous };
+            for (const row of removedRows) {
+              const name = row.uploader_label || "guest";
+              if (name in next) next[name] = Math.max(0, next[name] - 1);
+            }
+            return next;
+          });
+          if (
+            lightboxIdRef.current != null &&
+            removed.has(lightboxIdRef.current)
+          ) {
+            setLightboxIndex(null);
+          }
+        }
+        const keptPending = pendingNewRef.current.filter(
+          (row) => !(snapshot.has(row.id) && !serverIds.has(row.id))
+        );
+        if (keptPending.length !== pendingNewRef.current.length) {
+          pendingNewRef.current = keptPending;
+          setPendingNew(keptPending);
+        }
+        failures = 0;
+      } catch {
+        failures += 1;
+      } finally {
+        inflight = false;
+        if (!cancelled) schedule(nextReconcileDelay(failures));
+      }
+    };
+
+    schedule(RECONCILE_MS);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [unlocked, galleryState, eventId, filterUploader]);
 
   const heroPhotos = useMemo(() => {
     const merged = new Map();

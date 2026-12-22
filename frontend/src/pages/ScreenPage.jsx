@@ -32,6 +32,11 @@ import {
 } from "../icons.jsx";
 import { LanguageSwitcher, useI18n } from "../i18n/index.jsx";
 import { applyTheme } from "../themes.js";
+import {
+  RECONCILE_MS,
+  nextReconcileDelay,
+  reconcileGallery,
+} from "../reconcile.js";
 
 const PHOTO_MS = 6000;
 const SWIPE_THRESHOLD = 48;
@@ -434,6 +439,92 @@ export default function ScreenPage({ eventId }) {
       window.removeEventListener("online", poll);
     };
   }, [loadState, eventId, advance]);
+
+  // Low-frequency full-gallery reconcile: the incremental poll only appends,
+  // so host-deleted photos would otherwise stay in the rotation forever. It
+  // also refreshes like/featured and advances the slide when the photo being
+  // shown was deleted (never leaving a black stage). Arrivals that happen
+  // while the request is in flight are outside the snapshot and are kept.
+  useEffect(() => {
+    if (loadState !== "ready") return undefined;
+    let cancelled = false;
+    let timer = null;
+    let failures = 0;
+    let inflight = false;
+
+    const schedule = (ms) => {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(run, ms);
+    };
+
+    const run = async () => {
+      timer = null;
+      if (cancelled || inflight) return;
+      if (document.visibilityState !== "visible") {
+        schedule(RECONCILE_MS);
+        return;
+      }
+      inflight = true;
+      const snapshot = new Set(uploadsRef.current.map((row) => row.id));
+      try {
+        const page = await guestGetAllGallery(eventId);
+        if (cancelled || !mountedRef.current) return;
+        const rows = (Array.isArray(page) ? page : page.uploads || []).filter(
+          (row) => row.kind !== "video"
+        );
+        const result = reconcileGallery(uploadsRef.current, rows, snapshot);
+        if (result.removedIds.length || result.updated) {
+          uploadsRef.current = sortUploads(result.uploads);
+          setUploads(uploadsRef.current);
+        }
+        if (result.removedIds.length) {
+          const removed = new Set(result.removedIds);
+          priorityRef.current = priorityRef.current.filter(
+            (descriptor) => !removed.has(descriptor.upload.id)
+          );
+          for (const id of removed) seenIdsRef.current.delete(id);
+          const shown =
+            currentRef.current && currentRef.current.kind === "upload"
+              ? currentRef.current.upload
+              : null;
+          if (shown && removed.has(shown.id)) {
+            advanceRef.current?.();
+          }
+        }
+        const currentUpload =
+          currentRef.current && currentRef.current.kind === "upload"
+            ? currentRef.current.upload
+            : null;
+        if (currentUpload) {
+          const refreshed = uploadsRef.current.find(
+            (row) => row.id === currentUpload.id
+          );
+          if (
+            refreshed &&
+            (refreshed.like_count !== currentUpload.like_count ||
+              refreshed.featured !== currentUpload.featured)
+          ) {
+            const nextCurrent = { ...currentRef.current, upload: refreshed };
+            currentRef.current = nextCurrent;
+            setCurrent(nextCurrent);
+          }
+        }
+        failures = 0;
+      } catch {
+        failures += 1;
+      } finally {
+        inflight = false;
+        if (!cancelled) schedule(nextReconcileDelay(failures));
+      }
+    };
+
+    schedule(RECONCILE_MS);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [loadState, eventId]);
 
   // Poll guestbook messages: incremental since cursor every 3s, full active
   // list reconciliation every 21s (bounded deletion latency), self-scheduled
