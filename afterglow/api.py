@@ -464,6 +464,34 @@ class RateLimiter:
             return True
 
 
+def _assemble_chunks(
+    data_dir: Path,
+    event_id: str,
+    session_id: str,
+    total_chunks: int,
+    db: Database,
+    assembled: Path,
+) -> tuple[int, str]:
+    """Concatenate the received chunk files into ``assembled`` and hash them.
+
+    Runs in the thread pool: assembling a 500 MB video must not block the
+    event loop. Returns ``(size, sha256_hex)``; raises OSError like the
+    previous inline loop so the caller keeps its error mapping.
+    """
+    digest = hashlib.sha256()
+    size = 0
+    assembled.parent.mkdir(parents=True, exist_ok=True)
+    with assembled.open("wb") as out:
+        for index in range(total_chunks):
+            data = sessions.chunk_path(
+                data_dir, event_id, session_id, index, db=db
+            ).read_bytes()
+            out.write(data)
+            digest.update(data)
+            size += len(data)
+    return size, digest.hexdigest()
+
+
 def register_api_routes(
     app: FastAPI,
     db: Database,
@@ -1964,24 +1992,17 @@ def register_api_routes(
             settings.upload_dir, event_id, session_id, db=db
         )
         assembled = directory / f".assembled-{session_id[:8]}.tmp"
-        digest = hashlib.sha256()
-        size = 0
         try:
             try:
-                directory.mkdir(parents=True, exist_ok=True)
-                with assembled.open("wb") as out:
-                    for index in range(total_chunks):
-                        part = sessions.chunk_path(
-                            settings.upload_dir,
-                            event_id,
-                            session_id,
-                            index,
-                            db=db,
-                        )
-                        data = part.read_bytes()
-                        out.write(data)
-                        digest.update(data)
-                        size += len(data)
+                size, digest_hex = await run_in_threadpool(
+                    _assemble_chunks,
+                    settings.upload_dir,
+                    event_id,
+                    session_id,
+                    total_chunks,
+                    db,
+                    assembled,
+                )
             except OSError:
                 release_session()
                 return api_error(
@@ -2074,7 +2095,7 @@ def register_api_routes(
                 stored_path=relative,
                 size_bytes=size,
                 content_type=content_type,
-                sha256=digest.hexdigest(),
+                sha256=digest_hex,
                 kind=upload_kind,
                 task_state=UPLOAD_TASK_QUEUED,
                 status=STATUS_PROCESSING,

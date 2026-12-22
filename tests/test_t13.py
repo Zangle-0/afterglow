@@ -662,3 +662,49 @@ def test_r10_zip_entry_names_are_windows_safe(monkeypatch, tmp_path):
         ), components
         assert any(entry.endswith("_IMG_0001.jpg") for entry in names)
         assert any(component.endswith(".jpg") for component in components)
+
+# -- R11: chunk assembly must not block the event loop ---------------------
+
+
+def test_r11_assembly_does_not_block_event_loop(monkeypatch, tmp_path):
+    with _app_client(monkeypatch, tmp_path) as (client, _app):
+        api_login(client)
+        event_id = api_create_event(client, "Assembly")
+        payload = _jpeg_bytes()
+        init = init_upload(client, event_id, "asm.jpg", len(payload))
+        session_id = init.json()["session_id"]
+        assert put_chunk(client, event_id, session_id, 0, payload).status_code == 200
+
+        started = threading.Event()
+        original_chunk_path = sessions.chunk_path
+        slept = [False]
+
+        def slow_chunk_path(*args, **kwargs):
+            if not slept[0]:
+                slept[0] = True
+                started.set()
+                time.sleep(0.5)
+            return original_chunk_path(*args, **kwargs)
+
+        monkeypatch.setattr(sessions, "chunk_path", slow_chunk_path)
+        client.get("/healthz")  # warm the health probe before measuring
+        result = {}
+
+        def post_complete():
+            result["response"] = complete_upload(client, event_id, session_id)
+
+        thread = threading.Thread(target=post_complete)
+        thread.start()
+        try:
+            assert started.wait(5), "chunk assembly did not start"
+            begin = time.monotonic()
+            health = client.get("/healthz")
+            elapsed = time.monotonic() - begin
+        finally:
+            thread.join(timeout=10)
+        assert health.status_code == 200
+        print(f"[evidence] /healthz during chunk assembly: {elapsed:.3f}s")
+        assert elapsed < 0.3, (
+            f"/healthz took {elapsed:.3f}s while chunks were assembled"
+        )
+        assert result["response"].status_code == 201, result["response"].text
